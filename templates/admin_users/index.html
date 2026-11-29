@@ -23,6 +23,9 @@
     <form method="POST" action="{{ url_for('admin_users.add') }}"
           style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr auto; gap:0.5rem;
           align-items:end;">
+        <!-- 👇 CSRF Token जोड़ा गया है -->
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        
         <div>
             <label style="font-size:0.72rem; color:#64748b; display:block; margin-bottom:0.2rem;">
                 Username *
@@ -126,9 +129,12 @@
                     onclick="document.getElementById('edit-{{ a.id }}').style.display='table-row';"
                     style="background:none; border:none; color:#f59e0b; cursor:pointer;
                     font-size:0.8rem; margin-right:0.3rem;">Edit</button>
+                
                 <form method="POST" action="{{ url_for('admin_users.remove', aid=a.id) }}"
                       onsubmit="return confirm('Delete {{ a.username }}?');"
                       style="display:inline; margin-right:0.3rem;">
+                    <!-- 👇 CSRF Token जोड़ा गया है -->
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <button style="background:none; border:none; color:#ef4444;
                         cursor:pointer; font-size:0.8rem;">Delete</button>
                 </form>
@@ -137,32 +143,46 @@
                 {% endif %}
             </td>
         </tr>
+        
         {% if not is_self %}
         <tr id="edit-{{ a.id }}" style="display:none; background:#f8fafc;">
             <td colspan="6" style="padding:0.6rem;">
-                <form method="POST" action="{{ url_for('admin_users.edit', aid=a.id) }}"
-                      style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
-                    <input name="full_name" value="{{ a.full_name or '' }}"
-                        placeholder="Full name"
-                        style="padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px;
-                        font-size:0.82rem; width:150px;">
-                    <select name="role"
-                        style="padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px;
-                        font-size:0.82rem;">
-                        {% for r in roles %}
-                        <option value="{{ r }}" {% if r == a.role %}selected{% endif %}>
-                            {{ r.replace('_', ' ')|title }}
-                        </option>
-                        {% endfor %}
-                    </select>
-                    <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.3rem;">
-                        <input type="checkbox" name="is_active" {% if a.is_active %}checked{% endif %}>
-                        Active
-                    </label>
-                    <button type="submit" class="btn"
-                        style="padding:0.4rem 0.8rem; font-size:0.8rem;">Save</button>
+                <!-- दोनों फॉर्म्स को अलग-अलग किया गया है ताकि HTML एरर न हो -->
+                <div style="display:flex; gap:1rem; flex-wrap:wrap; align-items:flex-start;">
+                    
+                    <!-- Edit Form -->
+                    <form method="POST" action="{{ url_for('admin_users.edit', aid=a.id) }}"
+                          style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+                        <!-- 👇 CSRF Token जोड़ा गया है -->
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        
+                        <input name="full_name" value="{{ a.full_name or '' }}"
+                            placeholder="Full name"
+                            style="padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px;
+                            font-size:0.82rem; width:150px;">
+                        <select name="role"
+                            style="padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px;
+                            font-size:0.82rem;">
+                            {% for r in roles %}
+                            <option value="{{ r }}" {% if r == a.role %}selected{% endif %}>
+                                {{ r.replace('_', ' ')|title }}
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <label style="font-size:0.82rem; display:flex; align-items:center; gap:0.3rem;">
+                            <input type="checkbox" name="is_active" {% if a.is_active %}checked{% endif %}>
+                            Active
+                        </label>
+                        <button type="submit" class="btn"
+                            style="padding:0.4rem 0.8rem; font-size:0.8rem;">Save</button>
+                    </form>
+
+                    <!-- Reset Password Form -->
                     <form method="POST" action="{{ url_for('admin_users.reset', aid=a.id) }}"
-                          style="display:flex; gap:0.3rem; align-items:center; margin-left:auto;">
+                          style="display:flex; gap:0.3rem; align-items:center;">
+                        <!-- 👇 CSRF Token जोड़ा गया है -->
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        
                         <input name="new_password" type="password" minlength="6" required
                             placeholder="new password"
                             style="padding:0.4rem; border:1px solid #cbd5e1; border-radius:4px;
@@ -172,7 +192,8 @@
                             padding:0.4rem 0.7rem; border-radius:4px; cursor:pointer;
                             font-size:0.8rem;">Reset PW</button>
                     </form>
-                </form>
+
+                </div>
             </td>
         </tr>
         {% endif %}
