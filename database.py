@@ -5559,7 +5559,37 @@ def auto_assign_subjects(class_id, subjects_list=None):
 
         if subjects_list and isinstance(subjects_list, (list, tuple)):
             default_subs = [(str(s).strip(), 100) for s in subjects_list if str(s).strip()]
-        elif c_name in ("nursery", "lkg", "u
+        elif c_name in ("nursery", "lkg", "ukg"):  # <--- पिछला एरर यहाँ था, अब यह सही है
+            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Rhymes & Drawing", 100)]
+        elif c_name in ("1", "2", "3", "4", "5"):
+            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("EVS", 100), ("Computer", 100)]
+        elif c_name in ("6", "7", "8"):
+            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Science", 100), ("Social Science", 100), ("Sanskrit", 100)]
+        else:
+            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Science", 100), ("Social Science", 100)]
+
+        cur.execute("SELECT LOWER(subject_name) FROM class_subjects WHERE class_id = %s;", (class_id,))
+        existing = {r[0] for r in cur.fetchall() if r[0]}
+
+        added = 0
+        for subj_name, max_m in default_subs:
+            if subj_name.lower() not in existing:
+                cur.execute(
+                    "INSERT INTO class_subjects (class_id, subject_name, max_marks) VALUES (%s, %s, %s);",
+                    (class_id, subj_name, max_m),
+                )
+                added += 1
+
+        conn.commit()
+        return added
+    except Exception as e:
+        conn.rollback()
+        print(f"Error auto_assign_subjects: {e}")
+        return 0
+    finally:
+        cur.close()
+        conn.close()    
+
 # ============================================================
 # END OF FILE
 # ============================================================
