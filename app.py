@@ -2,6 +2,7 @@
 import os
 import sys
 import re
+import logging
 import threading
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
@@ -20,7 +21,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from config import Config
 
 # ============================================================
-# OPTIONAL IMPORTS — app crash न हो अगर package missing हो
+# OPTIONAL IMPORTS
 # ============================================================
 try:
     from google import genai as _genai
@@ -36,7 +37,6 @@ except ImportError:
     _bleach = None
     _BLEACH_AVAILABLE = False
 
-# CSRF (optional — install करने पर auto-enable)
 try:
     from flask_wtf import CSRFProtect
     _CSRF_AVAILABLE = True
@@ -51,13 +51,21 @@ except ImportError:
 app = Flask(__name__)
 app.config.from_object(Config)
 
-# --- Proxy support (Nginx/Cloudflare के पीछे ज़रूरी) ---
+# ✅ 1. LOGGING SETUP (Render Logs में एरर देखने के लिए सबसे ज़रूरी)
+logging.basicConfig(level=logging.INFO)
+app.logger.setLevel(logging.INFO)
+# Render पर Gunicorn लॉग्स को stdout पर भेजने के लिए
+stream_handler = logging.StreamHandler()
+stream_handler.setLevel(logging.INFO)
+app.logger.addHandler(stream_handler)
+
+# --- Proxy support ---
 if os.environ.get("TRUST_PROXY") == "1":
     app.wsgi_app = ProxyFix(
         app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_prefix=1,
     )
 
-_IS_PROD = os.environ.get("FLASK_ENV") == "production"
+_IS_PROD = os.environ.get("FLASK_ENV") == "production" or os.environ.get("RENDER") is not None
 
 # --- Session + Upload hardening ---
 app.config.setdefault("SESSION_COOKIE_HTTPONLY", True)
@@ -69,11 +77,10 @@ app.config.setdefault("JSON_SORT_KEYS", False)
 
 Session(app)
 
-# --- CSRF: अगर flask-wtf installed है तो auto-enable ---
 if _CSRF_AVAILABLE:
     CSRFProtect(app)
 
-# --- AI client: सिर्फ तब बने जब key मौजूद हो ---
+# --- AI client ---
 AI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 ai_client = None
 if _GENAI_AVAILABLE and os.environ.get("GEMINI_API_KEY"):
@@ -135,10 +142,7 @@ from modules.advances import advances_bp
 from modules.chat import chat_bp
 from modules.online_exams import online_exams_bp
 from modules.automation import automation_bp
-
-# 👇 यहाँ सुधार किया गया है (hall_tickets_bp से hall_ticket_bp)
 from modules.hall_tickets import hall_ticket_bp 
-
 from modules.photos import photos_bp
 from modules.report_cards import report_cards_bp
 from modules.password_reset import password_reset_bp
@@ -156,11 +160,7 @@ for _bp in (
     system_bp, annual_report_bp, help_bp, public_bp, admissions_bp,
     public_content_bp, payments_bp, admin_payments_bp, staff_att_bp,
     leave_bp, discounts_bp, visitors_bp, advances_bp, chat_bp,
-    online_exams_bp, automation_bp, 
-    
-    # 👇 यहाँ भी सुधार किया गया है (hall_tickets_bp से hall_ticket_bp)
-    hall_ticket_bp, 
-    
+    online_exams_bp, automation_bp, hall_ticket_bp, 
     photos_bp, report_cards_bp, password_reset_bp,
 ):
     app.register_blueprint(_bp)
@@ -248,7 +248,8 @@ def health_check():
     except Exception as e:
         status["status"] = "degraded"
         status["database"] = "error"
-        status["db_error"] = str(e)[:100]
+        if not _IS_PROD:
+            status["db_error"] = str(e)[:100]
         return jsonify(status), 503
     finally:
         if conn is not None:
@@ -262,7 +263,6 @@ def health_check():
 @app.route("/dashboard")
 @login_required
 def dashboard():
-    # 🛑 डेटाबेस फंक्शन्स को try-except में रखा गया है ताकि कोई भी फंक्शन मिसिंग होने पर पेज क्रैश न हो
     try:
         from database import (
             count_students, total_collected, today_attendance_percent,
@@ -375,9 +375,13 @@ def notifications_count_api():
 def quick_search_api():
     try:
         from database import quick_search
+    except ImportError:
+        return jsonify([])
+    try:
         q = request.args.get("q", "").strip()[:60]
         return jsonify(quick_search(q))
-    except ImportError:
+    except Exception as e:
+        app.logger.warning("quick_search failed: %s", e)
         return jsonify([])
 
 
@@ -387,11 +391,12 @@ def manifest_route():
     try:
         s = get_settings()
     except Exception:
-        s = {"school_name": "School"}
+        s = {}
+    school_name = (s.get("school_name") or "School Management").strip() or "School Management"
     manifest = {
-        "name": s.get("school_name", "School Management"),
-        "short_name": (s.get("school_name", "School") or "School")[:12],
-        "description": s.get("tagline", "School Management System"),
+        "name": school_name,
+        "short_name": school_name[:12],
+        "description": s.get("tagline") or "School Management System",
         "start_url": "/dashboard",
         "scope": "/",
         "display": "standalone",
@@ -485,7 +490,7 @@ Sections:
 
 
 # ============================================================
-# CONTEXT PROCESSORS (with per-request cache)
+# CONTEXT PROCESSORS
 # ============================================================
 @app.context_processor
 def inject_school():
@@ -507,8 +512,10 @@ def inject_alert_count():
 
     def _load():
         try:
-            from database import get_computed_alerts
-            return len(get_computed_alerts())
+            from database import get_computed_alerts, get_custom_alerts
+            computed = get_computed_alerts() or []
+            custom = get_custom_alerts(active_only=True) or []
+            return len(computed) + len(custom)
         except Exception:
             return 0
 
@@ -574,10 +581,14 @@ def too_many_requests(e):
 
 @app.errorhandler(500)
 def server_error(e):
-    app.logger.exception("Internal server error")
+    # ✅ यह लाइन Render लॉग्स में असली एरर दिखाएगी
+    app.logger.error(f"500 Internal Server Error: {e}", exc_info=True)
     if _wants_json():
         return jsonify({"error": "internal server error"}), 500
-    return render_template("errors/500.html"), 500
+    try:
+        return render_template("errors/500.html"), 500
+    except Exception:
+        return "500 Internal Server Error (Fallback Page)", 500
 
 
 @app.errorhandler(Exception)
@@ -586,10 +597,16 @@ def catch_all(e):
         if _wants_json():
             return jsonify({"error": e.description or e.name}), e.code or 500
         return e.get_response()
-    app.logger.exception("Unhandled exception")
+    
+    # ✅ यह लाइन Render लॉग्स में असली एरर दिखाएगी
+    app.logger.error(f"Unhandled Exception: {e}", exc_info=True)
+    
     if _wants_json():
         return jsonify({"error": "internal server error"}), 500
-    return render_template("errors/500.html"), 500
+    try:
+        return render_template("errors/500.html"), 500
+    except Exception:
+        return "500 Internal Server Error (Fallback Page)", 500
 
 
 # ============================================================
@@ -599,7 +616,6 @@ _rate_store = defaultdict(list)
 _rate_lock = threading.Lock()
 _last_cleanup = _time()
 
-# endpoint → (path_prefix, max_per_minute)
 _SENSITIVE_PATHS = {
     "/login": 10,              
     "/parent/login": 10,
@@ -638,6 +654,10 @@ def _rate_limit_check(ip, endpoint, max_per_minute=60):
 
 @app.before_request
 def rate_limit_guard():
+    # ✅ Permanent session — ताकि 12 घंटे का टाइमआउट काम करे
+    if "admin_id" in session and not session.permanent:
+        session.permanent = True
+
     path = request.path
     matched_limit = None
     for prefix, limit in _SENSITIVE_PATHS.items():
