@@ -88,6 +88,7 @@
         {% endwith %}
 
         <form method="POST" action="{{ url_for('auth.login') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label>Username</label>
             <input type="text" name="username" required autofocus>
 
@@ -99,4 +100,3 @@
     </div>
 </body>
 </html>
-Isme bhi
