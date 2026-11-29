@@ -5560,7 +5560,6 @@ def auto_assign_subjects(class_id, subjects_list=None):
         if subjects_list and isinstance(subjects_list, (list, tuple)):
             default_subs = [(str(s).strip(), 100) for s in subjects_list if str(s).strip()]
         elif c_name in ("nursery", "lkg", "u
-
 # ============================================================
 # END OF FILE
 # ============================================================
