@@ -5087,7 +5087,7 @@ def _parse_sections_list(sections_val):
     return [s.strip() for s in str(sections_val).split(",") if s.strip()]
 
 
-def get_advanced_classes_list(include_archived=False, search=None):
+def get_advanced_classes_list(include_archived=False, search=None, is_active=None):
     conn = get_conn()
     cur = conn.cursor()
     try:
@@ -5102,19 +5102,25 @@ def get_advanced_classes_list(include_archived=False, search=None):
                 st.name AS class_teacher_name,
                 c.room_no,
                 c.academic_year,
-                COUNT(s.id) FILTER (WHERE s.status = 'active') AS student_count
+                COUNT(s.id) AS student_count
             FROM classes c
             LEFT JOIN staff st ON st.id = c.class_teacher_id
-            LEFT JOIN students s ON s.class_name = c.class_name
+            LEFT JOIN students s ON s.class_name = c.class_name AND s.status = 'active'
             WHERE 1=1
         """
         params = []
-        if not include_archived:
+        if is_active is not None:
+            want_active = str(is_active).strip().lower() in ("true", "1", "yes", "active")
+            q += " AND COALESCE(c.is_archived, FALSE) = %s"
+            params.append(not want_active)
+        elif not include_archived:
             q += " AND COALESCE(c.is_archived, FALSE) = FALSE"
+
         if search:
             q += " AND (c.class_name ILIKE %s OR COALESCE(st.name, '') ILIKE %s OR COALESCE(c.room_no, '') ILIKE %s)"
             like = f"%{search.strip()}%"
             params.extend([like, like, like])
+
         q += """
             GROUP BY c.id, c.class_name, c.sections, c.monthly_fee,
                      c.is_archived, c.class_teacher_id, st.name,
@@ -5147,6 +5153,7 @@ def get_advanced_classes_list(include_archived=False, search=None):
     finally:
         cur.close()
         conn.close()
+      
 
 
 def create_new_class(data):
