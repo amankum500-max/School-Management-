@@ -46,6 +46,7 @@
         {% endwith %}
 
         <form method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <label>Phone Number</label>
             <input name="phone" required placeholder="10-digit parent phone" autofocus>
 
