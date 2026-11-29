@@ -5140,3 +5140,626 @@ def get_next_roll_number(class_name=None, section=None):
     finally:
         cur.close()
         conn.close()
+# ============================================================
+# PATCH BLOCK — MISSING FUNCTIONS FOR MODULES
+# ============================================================
+
+def toggle_exam_publish(eid):
+    return toggle_publish_online_exam(eid)
+
+
+def get_next_roll_number(class_name=None, section=None):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        q = "SELECT roll_no FROM students WHERE roll_no IS NOT NULL AND roll_no != ''"
+        params = []
+        if class_name:
+            q += " AND class_name = %s"
+            params.append(class_name)
+        if section:
+            q += " AND section = %s"
+            params.append(section)
+        cur.execute(q, tuple(params))
+        rows = cur.fetchall()
+
+        max_num = 0
+        for (r_no,) in rows:
+            digits = "".join(ch for ch in str(r_no) if ch.isdigit())
+            if digits:
+                val = int(digits)
+                if val > max_num:
+                    max_num = val
+        return str(max_num + 1)
+    except Exception as e:
+        print(f"Error get_next_roll_number: {e}")
+        return "1"
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_student_year_report(student_id, academic_year=None):
+    year_label = academic_year or get_current_academic_year()
+    start_date, end_date = _academic_year_range(year_label)
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        student = get_student(student_id)
+        if not student:
+            return None
+
+        s_info = {
+            "id": student[0],
+            "name": student[1],
+            "roll_no": student[2],
+            "class_name": student[3],
+            "section": student[4],
+            "gender": student[5],
+            "dob": student[6],
+            "parent_name": student[7],
+            "parent_phone": student[8],
+            "status": student[11],
+            "photo_url": student[13],
+        }
+
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'present') AS present,
+                COUNT(*) FILTER (WHERE status = 'absent') AS absent,
+                COUNT(*) FILTER (WHERE status = 'late') AS late,
+                COUNT(*) FILTER (WHERE status = 'leave') AS leave_days,
+                COUNT(*) AS total
+            FROM attendance
+            WHERE student_id = %s AND date BETWEEN %s AND %s;
+            """,
+            (student_id, start_date, end_date),
+        )
+        a_row = cur.fetchone() or (0, 0, 0, 0, 0)
+        present, absent, late, leave_days, total_att = [int(x or 0) for x in a_row]
+        att_pct = round(((present + late * 0.5) / total_att) * 100, 1) if total_att else 0
+
+        cur.execute(
+            """
+            SELECT COALESCE(SUM(amount), 0), COUNT(*)
+            FROM fee_payments
+            WHERE student_id = %s AND DATE(paid_at) BETWEEN %s AND %s;
+            """,
+            (student_id, start_date, end_date),
+        )
+        f_row = cur.fetchone() or (0, 0)
+        fees_paid = float(f_row[0] or 0)
+        payments_count = int(f_row[1] or 0)
+
+        cur.execute(
+            """
+            SELECT e.id, e.name, e.exam_date, e.max_marks,
+                   COALESCE(SUM(m.obtained), 0) AS total_obtained,
+                   COUNT(m.id) AS subject_count
+            FROM exams e
+            JOIN marks m ON m.exam_id = e.id AND m.student_id = %s
+            WHERE e.exam_date IS NULL OR (e.exam_date BETWEEN %s AND %s)
+            GROUP BY e.id, e.name, e.exam_date, e.max_marks
+            ORDER BY e.exam_date DESC NULLS LAST, e.id DESC;
+            """,
+            (student_id, start_date, end_date),
+        )
+        exams = []
+        for r in cur.fetchall():
+            sub_cnt = int(r[5] or 0)
+            max_m = float(r[3] or 100) * sub_cnt if sub_cnt else float(r[3] or 100)
+            obt_m = float(r[4] or 0)
+            pct = round((obt_m / max_m) * 100, 1) if max_m > 0 else 0
+            exams.append({
+                "id": r[0],
+                "name": r[1],
+                "exam_date": r[2],
+                "obtained": obt_m,
+                "max_marks": max_m,
+                "percent": pct,
+            })
+
+        return {
+            "academic_year": year_label,
+            "student": s_info,
+            "attendance": {
+                "present": present,
+                "absent": absent,
+                "late": late,
+                "leave": leave_days,
+                "total": total_att,
+                "percent": att_pct,
+            },
+            "fees": {
+                "total_paid": fees_paid,
+                "payments_count": payments_count,
+            },
+            "exams": exams,
+        }
+    finally:
+        cur.close()
+        conn.close()
+
+
+def _parse_sections_list(sections_val):
+    if isinstance(sections_val, list):
+        return [str(s).strip() for s in sections_val if str(s).strip()]
+    if not sections_val:
+        return ["A"]
+    return [s.strip() for s in str(sections_val).split(",") if s.strip()]
+
+
+def get_advanced_classes_list(include_archived=False, search=None):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        q = """
+            SELECT
+                c.id,
+                c.class_name,
+                COALESCE(c.sections, 'A') AS sections,
+                COALESCE(c.monthly_fee, 0) AS monthly_fee,
+                COALESCE(c.is_archived, FALSE) AS is_archived,
+                c.class_teacher_id,
+                st.name AS class_teacher_name,
+                c.room_no,
+                c.academic_year,
+                COUNT(s.id) FILTER (WHERE s.status = 'active') AS student_count
+            FROM classes c
+            LEFT JOIN staff st ON st.id = c.class_teacher_id
+            LEFT JOIN students s ON s.class_name = c.class_name
+            WHERE 1=1
+        """
+        params = []
+        if not include_archived:
+            q += " AND COALESCE(c.is_archived, FALSE) = FALSE"
+        if search:
+            q += " AND (c.class_name ILIKE %s OR COALESCE(st.name, '') ILIKE %s OR COALESCE(c.room_no, '') ILIKE %s)"
+            like = f"%{search.strip()}%"
+            params.extend([like, like, like])
+        q += """
+            GROUP BY c.id, c.class_name, c.sections, c.monthly_fee,
+                     c.is_archived, c.class_teacher_id, st.name,
+                     c.room_no, c.academic_year
+            ORDER BY c.id ASC;
+        """
+        cur.execute(q, tuple(params))
+        rows = cur.fetchall()
+        out = []
+        for r in rows:
+            secs = _parse_sections_list(r[2])
+            out.append({
+                "id": r[0],
+                "class_name": r[1],
+                "sections_raw": r[2],
+                "sections": secs,
+                "monthly_fee": float(r[3] or 0),
+                "is_archived": bool(r[4]),
+                "class_teacher_id": r[5],
+                "class_teacher_name": r[6] or "",
+                "room_no": r[7] or "",
+                "academic_year": r[8] or get_current_academic_year(),
+                "student_count": int(r[9] or 0),
+            })
+        return out
+    except Exception as e:
+        conn.rollback()
+        print(f"Error get_advanced_classes_list: {e}")
+        return []
+    finally:
+        cur.close()
+        conn.close()
+
+
+def create_new_class(data):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        class_name = (data.get("class_name") or "").strip()
+        if not class_name:
+            raise ValueError("Class name is required")
+        secs = _parse_sections_list(data.get("sections"))
+        sections_str = ",".join(secs) if secs else "A"
+        monthly_fee = float(data.get("monthly_fee") or 0)
+        class_teacher_id = int(data["class_teacher_id"]) if data.get("class_teacher_id") else None
+        room_no = (data.get("room_no") or "").strip() or None
+        academic_year = (data.get("academic_year") or "").strip() or get_current_academic_year()
+
+        cur.execute(
+            """
+            INSERT INTO classes (class_name, sections, monthly_fee, class_teacher_id, room_no, academic_year, is_archived)
+            VALUES (%s, %s, %s, %s, %s, %s, FALSE)
+            RETURNING id;
+            """,
+            (class_name, sections_str, monthly_fee, class_teacher_id, room_no, academic_year),
+        )
+        cid = cur.fetchone()[0]
+
+        if monthly_fee > 0:
+            cur.execute(
+                "SELECT 1 FROM fee_structure WHERE class_name = %s AND LOWER(fee_type) = 'tuition' LIMIT 1;",
+                (class_name,),
+            )
+            if not cur.fetchone():
+                cur.execute(
+                    "INSERT INTO fee_structure (class_name, fee_type, amount, frequency) VALUES (%s, 'Tuition', %s, 'monthly');",
+                    (class_name, monthly_fee),
+                )
+
+        conn.commit()
+        return cid
+    except Exception as e:
+        conn.rollback()
+        print(f"Error create_new_class: {e}")
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def archive_class(class_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE classes SET is_archived = TRUE WHERE id = %s RETURNING id;",
+            (class_id,),
+        )
+        res = cur.fetchone()
+        conn.commit()
+        return bool(res)
+    except Exception as e:
+        conn.rollback()
+        print(f"Error archive_class: {e}")
+        return False
+    finally:
+        cur.close()
+        conn.close()
+
+
+def restore_class(class_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE classes SET is_archived = FALSE WHERE id = %s RETURNING id;",
+            (class_id,),
+        )
+        res = cur.fetchone()
+        conn.commit()
+        return bool(res)
+    except Exception as e:
+        conn.rollback()
+        print(f"Error restore_class: {e}")
+        return False
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_class_by_id(class_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT
+                c.id,
+                c.class_name,
+                COALESCE(c.sections, 'A') AS sections,
+                COALESCE(c.monthly_fee, 0) AS monthly_fee,
+                COALESCE(c.is_archived, FALSE) AS is_archived,
+                c.class_teacher_id,
+                st.name AS class_teacher_name,
+                c.room_no,
+                c.academic_year
+            FROM classes c
+            LEFT JOIN staff st ON st.id = c.class_teacher_id
+            WHERE c.id = %s;
+            """,
+            (class_id,),
+        )
+        r = cur.fetchone()
+        if not r:
+            return None
+        return {
+            "id": r[0],
+            "class_name": r[1],
+            "sections_raw": r[2],
+            "sections": _parse_sections_list(r[2]),
+            "monthly_fee": float(r[3] or 0),
+            "is_archived": bool(r[4]),
+            "class_teacher_id": r[5],
+            "class_teacher_name": r[6] or "",
+            "room_no": r[7] or "",
+            "academic_year": r[8] or get_current_academic_year(),
+        }
+    except Exception as e:
+        print(f"Error get_class_by_id: {e}")
+        return None
+    finally:
+        cur.close()
+        conn.close()
+
+
+def update_class_details(class_id, data):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        class_name = (data.get("class_name") or "").strip()
+        if not class_name:
+            raise ValueError("Class name is required")
+        secs = _parse_sections_list(data.get("sections"))
+        sections_str = ",".join(secs) if secs else "A"
+        monthly_fee = float(data.get("monthly_fee") or 0)
+        class_teacher_id = int(data["class_teacher_id"]) if data.get("class_teacher_id") else None
+        room_no = (data.get("room_no") or "").strip() or None
+        academic_year = (data.get("academic_year") or "").strip() or get_current_academic_year()
+
+        cur.execute(
+            """
+            UPDATE classes
+            SET class_name = %s,
+                sections = %s,
+                monthly_fee = %s,
+                class_teacher_id = %s,
+                room_no = %s,
+                academic_year = %s
+            WHERE id = %s
+            RETURNING id;
+            """,
+            (class_name, sections_str, monthly_fee, class_teacher_id, room_no, academic_year, class_id),
+        )
+        res = cur.fetchone()
+        conn.commit()
+        return res[0] if res else None
+    except Exception as e:
+        conn.rollback()
+        print(f"Error update_class_details: {e}")
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_classes_stats():
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT
+                COUNT(*) FILTER (WHERE COALESCE(is_archived, FALSE) = FALSE) AS active_classes,
+                COUNT(*) FILTER (WHERE COALESCE(is_archived, FALSE) = TRUE) AS archived_classes,
+                COALESCE(AVG(monthly_fee) FILTER (WHERE COALESCE(is_archived, FALSE) = FALSE), 0) AS avg_fee
+            FROM classes;
+            """
+        )
+        c_row = cur.fetchone()
+
+        cur.execute("SELECT COUNT(*) FROM students WHERE status = 'active';")
+        total_active_students = cur.fetchone()[0] or 0
+
+        cur.execute("SELECT COUNT(*) FROM class_subjects;")
+        total_subject_mappings = cur.fetchone()[0] or 0
+
+        return {
+            "active_classes": int(c_row[0] or 0),
+            "archived_classes": int(c_row[1] or 0),
+            "avg_monthly_fee": round(float(c_row[2] or 0), 2),
+            "total_active_students": int(total_active_students),
+            "total_subject_mappings": int(total_subject_mappings),
+        }
+    except Exception as e:
+        conn.rollback()
+        print(f"Error get_classes_stats: {e}")
+        return {
+            "active_classes": 0,
+            "archived_classes": 0,
+            "avg_monthly_fee": 0.0,
+            "total_active_students": 0,
+            "total_subject_mappings": 0,
+        }
+    finally:
+        cur.close()
+        conn.close()
+
+
+def add_section_to_class(class_id, section_name):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        sec = (section_name or "").strip()
+        if not sec:
+            return False
+        cur.execute("SELECT COALESCE(sections, '') FROM classes WHERE id = %s;", (class_id,))
+        row = cur.fetchone()
+        if not row:
+            return False
+        secs = _parse_sections_list(row[0])
+        if sec not in secs:
+            secs.append(sec)
+        new_sections = ",".join(secs)
+        cur.execute("UPDATE classes SET sections = %s WHERE id = %s;", (new_sections, class_id))
+        conn.commit()
+        return True
+    except Exception as e:
+        conn.rollback()
+        print(f"Error add_section_to_class: {e}")
+        return False
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_class_subjects(class_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            SELECT
+                cs.id,
+                cs.class_id,
+                cs.subject_name,
+                cs.teacher_id,
+                st.name AS teacher_name,
+                COALESCE(cs.max_marks, 100) AS max_marks
+            FROM class_subjects cs
+            LEFT JOIN staff st ON st.id = cs.teacher_id
+            WHERE cs.class_id = %s
+            ORDER BY cs.id ASC;
+            """,
+            (class_id,),
+        )
+        rows = cur.fetchall()
+        return [
+            {
+                "id": r[0],
+                "class_id": r[1],
+                "subject_name": r[2],
+                "teacher_id": r[3],
+                "teacher_name": r[4] or "",
+                "max_marks": int(r[5] or 100),
+            }
+            for r in rows
+        ]
+    except Exception as e:
+        conn.rollback()
+        print(f"Error get_class_subjects: {e}")
+        return []
+    finally:
+        cur.close()
+        conn.close()
+
+
+def add_class_subject(class_id, subject_name, teacher_id=None, max_marks=100):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        subj = (subject_name or "").strip()
+        if not subj:
+            raise ValueError("Subject name is required")
+        tid = int(teacher_id) if teacher_id else None
+        m_marks = int(max_marks or 100)
+        cur.execute(
+            """
+            INSERT INTO class_subjects (class_id, subject_name, teacher_id, max_marks)
+            VALUES (%s, %s, %s, %s)
+            RETURNING id;
+            """,
+            (class_id, subj, tid, m_marks),
+        )
+        sid = cur.fetchone()[0]
+        conn.commit()
+        return sid
+    except Exception as e:
+        conn.rollback()
+        print(f"Error add_class_subject: {e}")
+        raise
+    finally:
+        cur.close()
+        conn.close()
+
+
+def delete_class_subject(subject_id):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM class_subjects WHERE id = %s RETURNING id;", (subject_id,))
+        res = cur.fetchone()
+        conn.commit()
+        return bool(res)
+    except Exception as e:
+        conn.rollback()
+        print(f"Error delete_class_subject: {e}")
+        return False
+    finally:
+        cur.close()
+        conn.close()
+
+
+def transfer_student(student_id, new_class_name, new_section=None, new_roll_no=None):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        if new_roll_no is not None and str(new_roll_no).strip() != "":
+            cur.execute(
+                """
+                UPDATE students
+                SET class_name = %s,
+                    section = COALESCE(%s, section),
+                    roll_no = %s
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (new_class_name, new_section, str(new_roll_no).strip(), student_id),
+            )
+        else:
+            cur.execute(
+                """
+                UPDATE students
+                SET class_name = %s,
+                    section = COALESCE(%s, section)
+                WHERE id = %s
+                RETURNING id;
+                """,
+                (new_class_name, new_section, student_id),
+            )
+        res = cur.fetchone()
+        conn.commit()
+        return bool(res)
+    except Exception as e:
+        conn.rollback()
+        print(f"Error transfer_student: {e}")
+        return False
+    finally:
+        cur.close()
+        conn.close()
+
+
+def get_class_students_for_export(class_name, section=None):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        q = """
+            SELECT
+                id, roll_no, name, class_name, section, gender,
+                dob, parent_name, parent_phone, address, admission_date, status
+            FROM students
+            WHERE status = 'active' AND class_name = %s
+        """
+        params = [class_name]
+        if section:
+            q += " AND section = %s"
+            params.append(section)
+        q += " ORDER BY section NULLS LAST, roll_no NULLS LAST, name ASC;"
+        cur.execute(q, tuple(params))
+        rows = cur.fetchall()
+        cols = [
+            "id", "roll_no", "name", "class_name", "section", "gender",
+            "dob", "parent_name", "parent_phone", "address", "admission_date", "status"
+        ]
+        return [dict(zip(cols, r)) for r in rows]
+    except Exception as e:
+        print(f"Error get_class_students_for_export: {e}")
+        return []
+    finally:
+        cur.close()
+        conn.close()
+
+
+def auto_assign_subjects(class_id, subjects_list=None):
+    conn = get_conn()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT class_name FROM classes WHERE id = %s;", (class_id,))
+        row = cur.fetchone()
+        if not row:
+            return 0
+        c_name = (row[0] or "").strip().lower()
+
+        if subjects_list and isinstance(subjects_list, (list, tuple)):
+            default_subs = [(str(s).strip(), 100) for s in subjects_list if str(s).strip()]
+        elif c_name in ("nursery", "lkg", "u
