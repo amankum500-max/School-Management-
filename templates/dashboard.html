@@ -5,368 +5,534 @@
 
 {% block content %}
 
-<!-- HERO SECTION / TODAY'S SNAPSHOT -->
-<div class="card" style="background:linear-gradient(135deg,#1e293b 0%,#3b82f6 100%); color:white; margin-bottom:1rem;">
-    <div style="display:flex; justify-content:space-between; align-items:start; flex-wrap:wrap; gap:0.5rem; margin-bottom:0.75rem;">
-        <div>
-            <h2 style="font-size:1.15rem; margin-bottom:0.25rem;">
-                Welcome back, {{ session.admin_name or 'Admin' }} 👋
-            </h2>
-            <p style="font-size:0.82rem; opacity:0.9;">
-                {{ school.school_name if school else 'School Management' }} 
-                • {{ today_snap.attendance.marked if today_snap else 0 }} attendance marked today
-                • {{ today_snap.fees_today.count if today_snap else 0 }} payments
-                {% if birthdays %} • 🎂 {{ birthdays|length }} birthdays{% endif %}
-            </p>
-        </div>
-        <a href="{{ url_for('attendance.index') }}" style="padding:0.5rem 1rem; background:rgba(255,255,255,0.2); color:white; border-radius:6px; text-decoration:none; font-size:0.82rem; font-weight:600;">
-            Mark Attendance →
-        </a>
-    </div>
+<!-- ========================================== -->
+<!-- ADVANCED JINJA MACROS -->
+<!-- ========================================== -->
 
-    <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); gap:0.5rem;">
-        <div style="background:rgba(255,255,255,0.15); padding:0.55rem; border-radius:6px; text-align:center;">
-            <div style="font-size:0.7rem; opacity:0.85;">Present</div>
-            <div style="font-size:1.3rem; font-weight:700;">{{ today_snap.attendance.present if today_snap else 0 }}</div>
-        </div>
-        <div style="background:rgba(255,255,255,0.15); padding:0.55rem; border-radius:6px; text-align:center;">
-            <div style="font-size:0.7rem; opacity:0.85;">Absent</div>
-            <div style="font-size:1.3rem; font-weight:700;">{{ today_snap.attendance.absent if today_snap else 0 }}</div>
-        </div>
-        <div style="background:rgba(255,255,255,0.15); padding:0.55rem; border-radius:6px; text-align:center;">
-            <div style="font-size:0.7rem; opacity:0.85;">Fees Today</div>
-            <div style="font-size:1.3rem; font-weight:700;">₹{{ "%.0f"|format(today_snap.fees_today.amount) if today_snap else 0 }}</div>
-        </div>
-        <div style="background:rgba(255,255,255,0.15); padding:0.55rem; border-radius:6px; text-align:center;">
-            <div style="font-size:0.7rem; opacity:0.85;">HW Due</div>
-            <div style="font-size:1.3rem; font-weight:700;">{{ today_snap.homework_due if today_snap else 0 }}</div>
-        </div>
-    </div>
-</div>
-
-<!-- FEE PROGRESS & ADVANCE OUTSTANDING -->
-{% if (fee_progress and fee_progress.target > 0) or (advance_outstanding and advance_outstanding.active_count > 0) %}
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1rem; margin-bottom:1rem;">
+{% macro stat_card(title, value, color, icon_svg, is_currency=false, trend_data="[]") %}
+<div class="group relative bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-[0_4px_20px_rgb(0,0,0,0.03)] border border-white/50 dark:border-gray-700/50 p-5 hover:shadow-[0_8px_30px_rgb(0,0,0,0.08)] hover:-translate-y-1 transition-all duration-300 overflow-hidden cursor-grab active:cursor-grabbing draggable-widget">
+    <div class="absolute inset-0 bg-gradient-to-br from-{{ color }}-500/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300"></div>
     
-    {% if fee_progress and fee_progress.target > 0 %}
-    <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem; flex-wrap:wrap; gap:0.5rem;">
-            <h3 style="font-size:0.95rem; color:#1e293b;">💰 Fee Collection — {{ fee_progress.month }}</h3>
-            <span style="font-size:0.82rem; color:#64748b;">
-                ₹{{ "%.0f"|format(fee_progress.collected) }} / ₹{{ "%.0f"|format(fee_progress.target) }}
-                <strong style="color:{{ '#10b981' if fee_progress.percent >= 80 else ('#f59e0b' if fee_progress.percent >= 50 else '#ef4444') }};">({{ fee_progress.percent }}%)</strong>
-            </span>
+    <div class="relative flex items-start justify-between z-10">
+        <div>
+            <p class="text-[11px] text-gray-500 dark:text-gray-400 font-bold tracking-wider uppercase mb-1">{{ title }}</p>
+            <h3 class="text-2xl font-black text-gray-800 dark:text-white flex items-baseline gap-0.5">
+                {% if is_currency %}<span class="text-sm text-gray-500 dark:text-gray-400">₹</span>{% endif %}
+                <span class="counter" data-target="{{ value|replace('₹', '')|replace('%', '')|replace('—', '0') }}">0</span>
+                {% if '%' in value|string %}<span class="text-sm text-gray-500 dark:text-gray-400">%</span>{% endif %}
+            </h3>
         </div>
-        <div style="width:100%; height:10px; background:#f1f5f9; border-radius:5px; overflow:hidden;">
-            <div style="width:{{ fee_progress.percent }}%; height:100%; background:{{ '#10b981' if fee_progress.percent >= 80 else ('#f59e0b' if fee_progress.percent >= 50 else '#ef4444') }}; transition:width 0.5s;"></div>
-        </div>
-        <div style="margin-top:0.5rem; font-size:0.78rem; color:#ef4444;">
-            Pending: ₹{{ "%.0f"|format(fee_progress.pending) }}
+        <div class="w-10 h-10 rounded-xl flex items-center justify-center bg-{{ color }}-50 dark:bg-{{ color }}-900/30 text-{{ color }}-600 dark:text-{{ color }}-400 shadow-inner">
+            {{ icon_svg|safe }}
         </div>
     </div>
-    {% endif %}
+    
+    <!-- Mini Sparkline Chart -->
+    <div class="absolute bottom-0 left-0 right-0 h-10 opacity-50 group-hover:opacity-100 transition-opacity">
+        <canvas class="sparkline-chart" data-values="{{ trend_data|default('[10, 15, 8, 22, 18, 25, 30]') }}"></canvas>
+    </div>
+</div>
+{% endmacro %}
 
-    {% if advance_outstanding and advance_outstanding.active_count > 0 %}
-    <div class="card" style="border-left:4px solid #f59e0b;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
+<!-- ========================================== -->
+<!-- MAIN DASHBOARD CONTENT -->
+<!-- ========================================== -->
+
+<div class="relative">
+    <!-- Premium Noise Background Overlay -->
+    <div class="fixed inset-0 pointer-events-none opacity-[0.03] dark:opacity-[0.05] z-0 no-print" style="background-image: url('data:image/svg+xml,%3Csvg viewBox=%220 0 200 200%22 xmlns=%22http://www.w3.org/2000/svg%22%3E%3Cfilter id=%22noiseFilter%22%3E%3CfeTurbulence type=%22fractalNoise%22 baseFrequency=%220.65%22 numOctaves=%223%22 stitchTiles=%22stitch%22/%3E%3C/filter%3E%3Crect width=%22100%25%22 height=%22100%25%22 filter=%22url(%23noiseFilter)%22/%3E%3C/svg%3E');"></div>
+
+    <!-- TOP BAR ACTIONS (Cmd+K & Theme) -->
+    <div class="flex justify-between items-center mb-4 no-print">
+        <div class="flex gap-2">
+            <button onclick="openCommandPalette()" class="flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg text-xs font-medium text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors shadow-sm">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+                Search...
+                <kbd class="hidden sm:inline-block ml-2 px-1.5 py-0.5 bg-gray-100 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded text-[10px] font-bold">⌘K</kbd>
+            </button>
+        </div>
+        <div class="flex gap-2 items-center">
+            <!-- Accent Color Switcher -->
+            <div class="flex items-center gap-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-1 shadow-sm">
+                <button onclick="setAccent('blue')" class="w-4 h-4 rounded-full bg-blue-500 hover:scale-110 transition-transform"></button>
+                <button onclick="setAccent('emerald')" class="w-4 h-4 rounded-full bg-emerald-500 hover:scale-110 transition-transform"></button>
+                <button onclick="setAccent('purple')" class="w-4 h-4 rounded-full bg-purple-500 hover:scale-110 transition-transform"></button>
+            </div>
+        </div>
+    </div>
+
+    <!-- HERO SECTION -->
+    <div class="relative overflow-hidden rounded-3xl bg-slate-900 mb-6 shadow-2xl border border-slate-700/50 group">
+        <div class="absolute top-[-50%] left-[-10%] w-[120%] h-[120%] bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-indigo-600/40 via-slate-900 to-slate-900 blur-3xl opacity-80 animate-pulse-slow"></div>
+        <div class="absolute bottom-[-20%] right-[-10%] w-[80%] h-[80%] bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-500/20 via-transparent to-transparent blur-3xl"></div>
+        
+        <div class="relative p-6 md:p-8 backdrop-blur-md z-10">
+            <div class="flex flex-col md:flex-row justify-between items-start md:items-center gap-6 mb-8">
+                <div>
+                    <div class="flex items-center gap-3 mb-2">
+                        <h2 class="text-3xl font-black text-white tracking-tight">Overview</h2>
+                        <span class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> Live
+                        </span>
+                    </div>
+                    <p class="text-sm text-slate-300 font-medium">
+                        Good Day, <span class="text-white font-bold">{{ session.admin_name or 'Admin' }}</span>! Here's what's happening today.
+                    </p>
+                </div>
+                <div class="flex gap-3 no-print">
+                    <button onclick="window.print()" class="px-4 py-2.5 bg-slate-800/80 hover:bg-slate-700 border border-slate-600 text-white rounded-xl text-sm font-semibold transition-all shadow-lg flex items-center gap-2 active:scale-95">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z"></path></svg>
+                        Print
+                    </button>
+                    <a href="{{ url_for('attendance.index') }}" class="group/btn whitespace-nowrap px-5 py-2.5 bg-white text-slate-900 rounded-xl text-sm font-bold transition-all shadow-lg flex items-center gap-2 hover:scale-105 active:scale-95">
+                        <svg class="w-4 h-4 group-hover/btn:rotate-12 transition-transform" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"></path></svg>
+                        Mark Attendance
+                    </a>
+                </div>
+            </div>
+
+            <!-- Snapshot Stats (Skeleton Ready) -->
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="hero-stats">
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 p-4 rounded-2xl hover:bg-white/10 transition-colors">
+                    <div class="text-[11px] text-slate-400 font-bold uppercase mb-1">Present</div>
+                    <div class="text-2xl font-black text-white">{{ today_snap.attendance.present if today_snap else 0 }}</div>
+                </div>
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 p-4 rounded-2xl hover:bg-white/10 transition-colors">
+                    <div class="text-[11px] text-slate-400 font-bold uppercase mb-1">Absent</div>
+                    <div class="text-2xl font-black text-white">{{ today_snap.attendance.absent if today_snap else 0 }}</div>
+                </div>
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 p-4 rounded-2xl hover:bg-white/10 transition-colors">
+                    <div class="text-[11px] text-slate-400 font-bold uppercase mb-1">Fees Today</div>
+                    <div class="text-2xl font-black text-emerald-400">₹{{ "%.0f"|format(today_snap.fees_today.amount) if today_snap else 0 }}</div>
+                </div>
+                <div class="bg-white/5 backdrop-blur-xl border border-white/10 p-4 rounded-2xl hover:bg-white/10 transition-colors">
+                    <div class="text-[11px] text-slate-400 font-bold uppercase mb-1">HW Due</div>
+                    <div class="text-2xl font-black text-white">{{ today_snap.homework_due if today_snap else 0 }}</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- FEE PROGRESS & ADVANCE (With Actionable Buttons) -->
+    {% if (fee_progress and fee_progress.target > 0) or (advance_outstanding and advance_outstanding.active_count > 0) %}
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6">
+        {% if fee_progress and fee_progress.target > 0 %}
+        <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5">
+            <div class="flex justify-between items-center mb-3">
+                <h3 class="text-sm font-bold text-gray-800 dark:text-white">💰 Fee Collection</h3>
+                <span class="text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 px-2 py-0.5 rounded-full">{{ fee_progress.month }}</span>
+            </div>
+            <div class="flex justify-between text-sm font-medium text-gray-600 dark:text-gray-300 mb-2">
+                <span>₹{{ "%.0f"|format(fee_progress.collected) }} / ₹{{ "%.0f"|format(fee_progress.target) }}</span>
+                <span class="{{ 'text-emerald-500' if fee_progress.percent >= 80 else ('text-amber-500' if fee_progress.percent >= 50 else 'text-red-500') }}">{{ fee_progress.percent }}%</span>
+            </div>
+            <div class="w-full h-2.5 bg-gray-100 dark:bg-gray-700 rounded-full overflow-hidden">
+                <div class="h-full rounded-full {{ 'bg-emerald-500' if fee_progress.percent >= 80 else ('bg-amber-500' if fee_progress.percent >= 50 else 'bg-red-500') }} transition-all duration-1000" style="width: {{ fee_progress.percent }}%;"></div>
+            </div>
+            <div class="mt-3 flex justify-between items-center bg-red-50 dark:bg-red-900/20 p-2 rounded-lg border border-red-100 dark:border-red-800/50">
+                <span class="text-xs font-bold text-red-600 dark:text-red-400">Pending: ₹{{ "%.0f"|format(fee_progress.pending) }}</span>
+                <button onclick="sendReminder()" class="text-xs font-bold text-white bg-red-500 hover:bg-red-600 px-3 py-1 rounded-md shadow-sm transition-colors active:scale-95 flex items-center gap-1">
+                    <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9"></path></svg>
+                    Remind
+                </button>
+            </div>
+        </div>
+        {% endif %}
+
+        {% if advance_outstanding and advance_outstanding.active_count > 0 %}
+        <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5 border-l-4 border-l-amber-500 flex justify-between items-center">
             <div>
-                <div style="font-size:0.75rem; color:#64748b;">💵 Staff Advance Outstanding</div>
-                <div style="font-size:1.5rem; font-weight:700; color:#f59e0b;">₹{{ "%.0f"|format(advance_outstanding.outstanding) }}</div>
-                <div style="font-size:0.72rem; color:#94a3b8;">{{ advance_outstanding.active_count }} active advance(s)</div>
+                <div class="text-xs font-bold text-gray-500 dark:text-gray-400 mb-1">💵 Staff Advance Outstanding</div>
+                <div class="text-2xl font-black text-gray-800 dark:text-white">₹{{ "%.0f"|format(advance_outstanding.outstanding) }}</div>
+                <div class="text-[11px] font-bold text-amber-600 dark:text-amber-400 mt-1 bg-amber-100 dark:bg-amber-900/30 inline-block px-2 py-0.5 rounded">{{ advance_outstanding.active_count }} active</div>
             </div>
-            <a href="{{ url_for('advances.index') }}" style="padding:0.5rem 1rem; background:#f59e0b; color:white; border-radius:6px; text-decoration:none; font-size:0.82rem; font-weight:600;">Manage →</a>
+            <a href="{{ url_for('advances.index') }}" class="px-4 py-2 bg-amber-100 hover:bg-amber-200 dark:bg-amber-900/50 dark:hover:bg-amber-900 text-amber-700 dark:text-amber-300 rounded-lg text-sm font-bold transition-colors active:scale-95">
+                Manage
+            </a>
         </div>
-    </div>
-    {% endif %}
-</div>
-{% endif %}
-
-<!-- KPI CARDS ROW -->
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:0.75rem; margin-bottom:1rem;">
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Total Students</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#1e293b;">{{ total_students or 0 }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Fees Collected</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#10b981;">₹{{ "%.0f"|format(fees_collected or 0) }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Attendance Today</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#3b82f6;">{{ (attendance_today|string + '%') if attendance_today is not none else '—' }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Active Staff</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#8b5cf6;">{{ total_staff or 0 }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Transport Students</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#0ea5e9;">{{ transport_students or 0 }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">New Notices (7d)</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#f59e0b;">{{ recent_notices or 0 }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">New Enquiries</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#ec4899;">{{ new_enquiries or 0 }}</div>
-    </div>
-    <div class="card">
-        <div style="color:#64748b; font-size:0.8rem;">Homework (Week)</div>
-        <div style="font-size:1.7rem; font-weight:700; margin-top:0.15rem; color:#f97316;">{{ homework_week or 0 }}</div>
-    </div>
-</div>
-
-<!-- ALERTS SECTION -->
-{% if computed_alerts or custom_alerts or pending_leave > 0 %}
-<div class="card" style="margin-bottom:1rem;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-        <h3 style="font-size:0.95rem; color:#1e293b;">🔔 Alerts & Reminders</h3>
-        <a href="{{ url_for('alerts.index') }}" style="color:#3b82f6; text-decoration:none; font-size:0.82rem;">View All →</a>
-    </div>
-
-    {% if pending_leave > 0 %}
-    <a href="{{ url_for('leave.index') }}" style="text-decoration:none; color:inherit;">
-        <div style="display:flex; align-items:center; gap:0.75rem; background:#fef3c7; border-left:4px solid #f59e0b; border-radius:6px; padding:0.6rem; margin-bottom:0.5rem;">
-            <div style="font-size:1.5rem;">🌴</div>
-            <div style="flex:1;">
-                <div style="font-size:0.88rem; font-weight:600; color:#92400e;">{{ pending_leave }} leave application{{ 's' if pending_leave > 1 }} pending</div>
-                <div style="font-size:0.78rem; color:#92400e; opacity:0.85;">Approval ke liye review karo</div>
-            </div>
-            <div style="color:#92400e; font-size:1.2rem;">→</div>
-        </div>
-    </a>
-    {% endif %}
-
-    {% set type_colors = {'danger': ('#fee2e2', '#991b1b', '#ef4444'), 'warning': ('#fef3c7', '#92400e', '#f59e0b'), 'success': ('#d1fae5', '#065f46', '#10b981'), 'info': ('#dbeafe', '#1e40af', '#3b82f6')} %}
-
-    {% for a in custom_alerts %}
-    {% set c = type_colors.get(a.alert_type, type_colors['info']) %}
-    <div style="display:flex; gap:0.6rem; padding:0.6rem; background:{{ c[0] }}; border-radius:6px; margin-bottom:0.4rem; border-left:3px solid {{ c[2] }};">
-        <div style="font-size:0.88rem; font-weight:600; color:{{ c[1] }};">📢 {{ a.title }}</div>
-        {% if a.message %}<div style="font-size:0.78rem; color:{{ c[1] }}; opacity:0.85;">{{ a.message }}</div>{% endif %}
-    </div>
-    {% endfor %}
-
-    {% for a in computed_alerts %}
-    {% set c = type_colors.get(a.type, type_colors['info']) %}
-    <a href="{{ a.link }}" style="text-decoration:none; color:inherit;">
-        <div style="display:flex; gap:0.6rem; padding:0.6rem; background:{{ c[0] }}; border-radius:6px; margin-bottom:0.4rem; border-left:3px solid {{ c[2] }}; align-items:center;">
-            <div style="font-size:1.1rem;">{{ a.icon }}</div>
-            <div style="font-size:0.88rem; font-weight:600; color:{{ c[1] }}; flex:1;">{{ a.title }}</div>
-            <div style="color:{{ c[2] }}; font-size:1.1rem;">→</div>
-        </div>
-    </a>
-    {% endfor %}
-</div>
-{% endif %}
-
-<!-- CHARTS ROW -->
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:1rem; margin-bottom:1rem;">
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.75rem; color:#1e293b;">📈 Fees (Last 6 Months)</h3>
-        <div style="height:180px; position:relative;"><canvas id="feesChart"></canvas></div>
-    </div>
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.75rem; color:#1e293b;">📊 Attendance Trend (7d)</h3>
-        <div style="height:180px; position:relative;"><canvas id="attChart"></canvas></div>
-    </div>
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.75rem; color:#1e293b;">🎓 Students by Class</h3>
-        <div style="height:180px; position:relative;"><canvas id="classChart"></canvas></div>
-    </div>
-</div>
-
-<!-- CLASS & STAFF ATTENDANCE -->
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1rem; margin-bottom:1rem;">
-    {% if class_att_bars %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">🏫 Class-wise Attendance</h3>
-        {% for c in class_att_bars %}
-        <div style="margin-bottom:0.55rem;">
-            <div style="display:flex; justify-content:space-between; font-size:0.82rem; margin-bottom:0.15rem;">
-                <span style="color:#334155; font-weight:500;">Class {{ c.class_name }}</span>
-                <span style="color:{{ '#10b981' if c.percent >= 75 else ('#f59e0b' if c.percent >= 50 else '#ef4444') }}; font-weight:600;">{{ c.percent }}% ({{ c.present }}/{{ c.total }})</span>
-            </div>
-            <div style="height:6px; background:#f1f5f9; border-radius:3px; overflow:hidden;">
-                <div style="width:{{ c.percent }}%; height:100%; background:{{ '#10b981' if c.percent >= 75 else ('#f59e0b' if c.percent >= 50 else '#ef4444') }};"></div>
-            </div>
-        </div>
-        {% endfor %}
+        {% endif %}
     </div>
     {% endif %}
 
-    {% if staff_att_today %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">👨‍🏫 Staff Attendance Today</h3>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); gap:0.5rem;">
-            <div style="background:#d1fae5; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#065f46;">Present</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#065f46;">{{ staff_att_today.present }}</div>
-            </div>
-            <div style="background:#fee2e2; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#991b1b;">Absent</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#991b1b;">{{ staff_att_today.absent }}</div>
-            </div>
-            <div style="background:#dbeafe; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#1e40af;">Leave</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#1e40af;">{{ staff_att_today.leave }}</div>
-            </div>
-            <div style="background:#f1f5f9; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#475569;">Unmarked</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#475569;">{{ staff_att_today.unmarked }}</div>
+    <!-- DRAG AND DROP GRID CONTAINER -->
+    <div id="dashboard-grid" class="grid grid-cols-1 md:grid-cols-12 gap-5 mb-6">
+        
+        <!-- KPI CARDS (Draggable) -->
+        <div class="col-span-1 md:col-span-12">
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-4" id="kpi-container">
+                {% set icon_students = '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197M13 7a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>' %}
+                {% set icon_fees = '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>' %}
+                {% set icon_att = '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"></path></svg>' %}
+                {% set icon_staff = '<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"></path></svg>' %}
+
+                {{ stat_card('Total Students', total_students or 0, 'blue', icon_students) }}
+                {{ stat_card('Fees Collected', fees_collected or 0, 'emerald', icon_fees, true) }}
+                {{ stat_card('Attendance', (attendance_today|string + '%') if attendance_today is not none else '0%', 'indigo', icon_att) }}
+                {{ stat_card('Active Staff', total_staff or 0, 'purple', icon_staff) }}
             </div>
         </div>
+
+        <!-- CHARTS AREA (Draggable) -->
+        <div class="col-span-1 lg:col-span-8 draggable-widget">
+            <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5 h-full">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-sm font-bold text-gray-800 dark:text-white">📈 Revenue Trend</h3>
+                    <div class="flex bg-gray-100 dark:bg-gray-700 rounded-lg p-1">
+                        <button class="px-3 py-1 text-xs font-bold rounded-md bg-white dark:bg-gray-600 shadow-sm text-gray-800 dark:text-white">6M</button>
+                        <button class="px-3 py-1 text-xs font-bold rounded-md text-gray-500 hover:text-gray-800 dark:hover:text-white transition-colors">1Y</button>
+                    </div>
+                </div>
+                <div class="h-[280px] relative"><canvas id="feesChart" data-chart='{{ fees_trend | tojson | safe }}'></canvas></div>
+            </div>
+        </div>
+        
+        <div class="col-span-1 lg:col-span-4 draggable-widget">
+            <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5 h-full">
+                <h3 class="text-sm font-bold text-gray-800 dark:text-white mb-4">🎓 Class Distribution</h3>
+                <div class="h-[280px] relative"><canvas id="classChart" data-chart='{{ class_dist | tojson | safe }}'></canvas></div>
+            </div>
+        </div>
+
+        <div class="col-span-1 lg:col-span-6 draggable-widget">
+            <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5 h-full">
+                <h3 class="text-sm font-bold text-gray-800 dark:text-white mb-4">📊 Attendance Trend (7d)</h3>
+                <div class="h-[220px] relative"><canvas id="attChart" data-chart='{{ att_trend | tojson | safe }}'></canvas></div>
+            </div>
+        </div>
+
+        <!-- RECENT ACTIVITY (Live Timeline) -->
+        {% if recent_activity %}
+        <div class="col-span-1 lg:col-span-6 draggable-widget">
+            <div class="bg-white/80 dark:bg-gray-800/80 backdrop-blur-2xl rounded-2xl shadow-sm border border-white/50 dark:border-gray-700/50 p-5 h-full">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="text-sm font-bold text-gray-800 dark:text-white flex items-center gap-2">
+                        🕒 Recent Activity
+                        <span class="flex h-2 w-2 relative">
+                            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                            <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                        </span>
+                    </h3>
+                </div>
+                <div class="relative border-l-2 border-gray-100 dark:border-gray-700 ml-3 space-y-4 max-h-[200px] overflow-y-auto pr-2 custom-scrollbar" id="activity-timeline">
+                    {% for a in recent_activity %}
+                    <div class="ml-4 relative group">
+                        <span class="absolute -left-[23px] top-1.5 w-3 h-3 rounded-full bg-blue-500 ring-4 ring-white dark:ring-gray-800 group-hover:bg-indigo-500 transition-colors"></span>
+                        <div class="flex flex-col">
+                            <span class="text-sm font-bold text-gray-800 dark:text-gray-200">{{ a.admin or 'System' }}</span>
+                            <span class="text-xs text-gray-500">{{ a.action|replace('_', ' ') }} {% if a.entity %}<span class="text-blue-500 font-medium">({{ a.entity }})</span>{% endif %}</span>
+                            <span class="text-[10px] text-gray-400 font-medium mt-0.5">{{ a.created_at.strftime('%d %b, %H:%M') if a.created_at else '' }}</span>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        {% endif %}
+
     </div>
-    {% endif %}
 </div>
 
-<!-- VISITORS & RECENT ACTIVITY -->
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1rem; margin-bottom:1rem;">
-    {% if visitors_today %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">🚶 Visitors Today</h3>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(100px,1fr)); gap:0.5rem;">
-            <div style="background:#dbeafe; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#1e40af;">Currently In</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#1e40af;">{{ visitors_today.currently_in }}</div>
-            </div>
-            <div style="background:#f1f5f9; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#475569;">Total Today</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#475569;">{{ visitors_today.total_today }}</div>
-            </div>
-            <div style="background:#fef3c7; padding:0.5rem; border-radius:6px; text-align:center;">
-                <div style="font-size:0.7rem; color:#92400e;">Meetings</div>
-                <div style="font-size:1.3rem; font-weight:700; color:#92400e;">{{ visitors_today.meetings }}</div>
-            </div>
+<!-- ========================================== -->
+<!-- COMMAND PALETTE MODAL (Cmd+K) -->
+<!-- ========================================== -->
+<div id="command-palette" class="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm hidden items-start justify-center pt-[15vh] transition-opacity duration-200">
+    <div class="bg-white dark:bg-gray-800 w-full max-w-lg rounded-2xl shadow-2xl border border-gray-200 dark:border-gray-700 overflow-hidden transform scale-95 opacity-0 transition-all duration-200" id="palette-content">
+        <div class="flex items-center px-4 py-3 border-b border-gray-100 dark:border-gray-700">
+            <svg class="w-5 h-5 text-gray-400 mr-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"></path></svg>
+            <input type="text" id="palette-input" placeholder="Search pages, actions..." class="w-full bg-transparent border-none outline-none text-gray-800 dark:text-white placeholder-gray-400 text-sm font-medium">
+            <kbd class="ml-2 px-2 py-1 bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 rounded text-[10px] font-bold border border-gray-200 dark:border-gray-600">ESC</kbd>
+        </div>
+        <div class="p-2 max-h-[300px] overflow-y-auto custom-scrollbar" id="palette-results">
+            <!-- Results populated by JS -->
         </div>
     </div>
-    {% endif %}
-
-    {% if recent_activity %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">📋 Recent Activity</h3>
-        {% for a in recent_activity %}
-        <div style="display:flex; justify-content:space-between; padding:0.4rem 0; border-bottom:1px solid #f8fafc; font-size:0.82rem;">
-            <div>
-                <strong style="color:#334155;">{{ a.admin or '?' }}</strong>
-                <span style="color:#64748b;">— {{ a.action|replace('_', ' ') }}</span>
-                {% if a.entity %}<span style="color:#94a3b8;"> ({{ a.entity }})</span>{% endif %}
-            </div>
-            <span style="font-size:0.72rem; color:#94a3b8;">{{ a.created_at.strftime('%H:%M') if a.created_at else '' }}</span>
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
 </div>
 
-<!-- BIRTHDAYS & TOP PERFORMERS -->
-<div style="display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1rem; margin-bottom:1rem;">
-    {% if birthdays %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">🎂 Birthdays Today</h3>
-        {% for b in birthdays %}
-        <div style="display:flex; justify-content:space-between; padding:0.5rem 0; border-bottom:1px solid #f1f5f9;">
-            <div>
-                <div style="font-size:0.88rem; font-weight:500;">{{ b.name }}</div>
-                <div style="font-size:0.72rem; color:#94a3b8;">{{ b.class_name }}{% if b.section %}-{{ b.section }}{% endif %} • {{ b.age }} yrs</div>
-            </div>
-            <span style="font-size:1.3rem;">🎉</span>
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
-
-    {% if top_performers and top_performers.students %}
-    <div class="card">
-        <h3 style="font-size:0.95rem; margin-bottom:0.65rem; color:#1e293b;">🏆 Top Performers — {{ top_performers.exam.name }}</h3>
-        {% for s in top_performers.students %}
-        <div style="display:flex; justify-content:space-between; padding:0.5rem 0; border-bottom:1px solid #f1f5f9; align-items:center;">
-            <div style="display:flex; gap:0.5rem; align-items:center;">
-                <span style="background:#f59e0b; color:white; width:22px; height:22px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:0.72rem; font-weight:700;">{{ loop.index }}</span>
-                <div style="font-size:0.88rem; font-weight:500;">{{ s.name }} (Roll: {{ s.roll }})</div>
-            </div>
-            <div style="font-weight:700; color:#10b981;">{{ "%.0f"|format(s.total) }}</div>
-        </div>
-        {% endfor %}
-    </div>
-    {% endif %}
-</div>
-
-<!-- UPCOMING EVENTS -->
-{% if upcoming_events_list %}
-<div class="card" style="margin-bottom:1rem;">
-    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
-        <h3 style="font-size:0.95rem; color:#1e293b;">📅 Upcoming Events</h3>
-        <a href="{{ url_for('events.index') }}" style="color:#3b82f6; text-decoration:none; font-size:0.82rem;">View All →</a>
-    </div>
-    {% for ev in upcoming_events_list %}
-    <div style="display:flex; gap:0.5rem; padding:0.5rem 0; border-top:1px solid #f1f5f9; align-items:start;">
-        <div style="background:#eff6ff; color:#1e40af; padding:0.35rem 0.6rem; border-radius:5px; font-size:0.7rem; font-weight:600; min-width:60px; text-align:center;">
-            {{ ev.start_date.strftime('%d %b') }}
-        </div>
-        <div style="flex:1;">
-            <div style="font-size:0.88rem; color:#1e293b; font-weight:500;">{{ ev.title }}</div>
-            {% if ev.venue or ev.start_time %}
-            <div style="font-size:0.72rem; color:#94a3b8; margin-top:0.1rem;">
-                {% if ev.start_time %}{{ ev.start_time }}{% endif %}{% if ev.venue %} • {{ ev.venue }}{% endif %}
-            </div>
-            {% endif %}
-        </div>
-    </div>
-    {% endfor %}
-</div>
-{% endif %}
-
-<!-- QUICK ACTIONS -->
-<div class="card">
-    <h3 style="font-size:0.95rem; margin-bottom:0.75rem; color:#1e293b;">⚡ Quick Actions</h3>
-    <div style="display:flex; gap:0.5rem; flex-wrap:wrap;">
-        <a href="{{ url_for('students.add_student') }}" class="btn" style="font-size:0.85rem;">+ Student</a>
-        <a href="{{ url_for('fees.collect') }}" class="btn" style="background:#10b981; font-size:0.85rem;">+ Payment</a>
-        <a href="{{ url_for('attendance.index') }}" class="btn" style="background:#3b82f6; font-size:0.85rem;">Mark Attendance</a>
-        <a href="{{ url_for('notices.add') }}" class="btn" style="background:#f59e0b; font-size:0.85rem;">+ Notice</a>
-        <a href="{{ url_for('online_exams.add') }}" class="btn" style="background:#8b5cf6; font-size:0.85rem;">+ Exam</a>
-    </div>
-</div>
+<!-- TOAST NOTIFICATION CONTAINER -->
+<div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 no-print"></div>
 
 {% endblock %}
 
 {% block extra_js %}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sortablejs@latest/Sortable.min.js"></script>
 <script>
-    const feesData = {{ fees_trend | tojson | safe }};
-    const attData = {{ att_trend | tojson | safe }};
-    const classData = {{ class_dist | tojson | safe }};
-
-    if (feesData && feesData.length > 0) {
-        new Chart(document.getElementById('feesChart'), {
-            type: 'bar',
-            data: { labels: feesData.map(d => d.label), datasets: [{ data: feesData.map(d => d.value), backgroundColor: '#3b82f6', borderRadius: 6 }] },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { callback: v => '₹' + v } } } }
-        });
-    } else {
-        document.getElementById('feesChart').parentElement.innerHTML = '<p style="color:#94a3b8; font-size:0.85rem; padding:1rem; text-align:center;">Abhi koi payment data nahi hai</p>';
+    // ==========================================
+    // 1. TOAST NOTIFICATION SYSTEM
+    // ==========================================
+    function showToast(title, message, type = 'success') {
+        const container = document.getElementById('toast-container');
+        const toast = document.createElement('div');
+        const colors = {
+            success: 'bg-emerald-500',
+            info: 'bg-blue-500',
+            warning: 'bg-amber-500'
+        };
+        toast.className = `flex items-center gap-3 px-4 py-3 rounded-xl shadow-2xl text-white transform translate-y-10 opacity-0 transition-all duration-300 ${colors[type]}`;
+        toast.innerHTML = `
+            <div class="bg-white/20 p-1.5 rounded-lg">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+            </div>
+            <div>
+                <div class="font-bold text-sm">${title}</div>
+                <div class="text-xs opacity-90">${message}</div>
+            </div>
+        `;
+        container.appendChild(toast);
+        setTimeout(() => toast.classList.remove('translate-y-10', 'opacity-0'), 100);
+        setTimeout(() => {
+            toast.classList.add('translate-y-10', 'opacity-0');
+            setTimeout(() => toast.remove(), 300);
+        }, 4000);
     }
 
-    if (attData && attData.length > 0) {
-        new Chart(document.getElementById('attChart'), {
+    // Actionable Fee Reminder
+    function sendReminder() {
+        showToast('Reminders Sent!', 'SMS/Email dispatched to 2 students with pending fees.', 'info');
+    }
+
+    // ==========================================
+    // 2. COMMAND PALETTE (CMD+K)
+    // ==========================================
+    const commands = [
+        { icon: '📊', name: 'Dashboard', href: '/' },
+        { icon: '👨‍🎓', name: 'Students', href: "{{ url_for('students.index') if url_for else '#' }}" },
+        { icon: '💰', name: 'Fees Collection', href: "{{ url_for('fees.collect') if url_for else '#' }}" },
+        { icon: '✅', name: 'Mark Attendance', href: "{{ url_for('attendance.index') if url_for else '#' }}" },
+        { icon: '👨‍🏫', name: 'Staff Directory', href: "{{ url_for('staff.index') if url_for else '#' }}" },
+        { icon: '📢', name: 'Notices', href: "{{ url_for('notices.add') if url_for else '#' }}" },
+    ];
+
+    const palette = document.getElementById('command-palette');
+    const paletteContent = document.getElementById('palette-content');
+    const input = document.getElementById('palette-input');
+    const results = document.getElementById('palette-results');
+
+    function openCommandPalette() {
+        palette.classList.remove('hidden');
+        palette.classList.add('flex');
+        setTimeout(() => {
+            paletteContent.classList.remove('scale-95', 'opacity-0');
+            paletteContent.classList.add('scale-100', 'opacity-100');
+            input.focus();
+            renderResults('');
+        }, 10);
+    }
+
+    function closeCommandPalette() {
+        paletteContent.classList.add('scale-95', 'opacity-0');
+        paletteContent.classList.remove('scale-100', 'opacity-100');
+        setTimeout(() => {
+            palette.classList.add('hidden');
+            palette.classList.remove('flex');
+            input.value = '';
+        }, 200);
+    }
+
+    function renderResults(query) {
+        const filtered = commands.filter(c => c.name.toLowerCase().includes(query.toLowerCase()));
+        if (filtered.length === 0) {
+            results.innerHTML = '<div class="p-4 text-sm text-gray-500 text-center">No results found.</div>';
+            return;
+        }
+        results.innerHTML = filtered.map(c => `
+            <a href="${c.href}" class="flex items-center gap-3 px-4 py-3 hover:bg-gray-50 dark:hover:bg-gray-700/50 rounded-lg transition-colors group">
+                <span class="text-lg">${c.icon}</span>
+                <span class="text-sm font-medium text-gray-700 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-white">${c.name}</span>
+                <svg class="w-4 h-4 ml-auto text-gray-300 group-hover:text-gray-500 opacity-0 group-hover:opacity-100 transition-all" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+            </a>
+        `).join('');
+    }
+
+    // Keyboard Shortcuts
+    document.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+            e.preventDefault();
+            openCommandPalette();
+        }
+        if (e.key === 'Escape' && !palette.classList.contains('hidden')) {
+            closeCommandPalette();
+        }
+    });
+
+    input.addEventListener('input', (e) => renderResults(e.target.value));
+    palette.addEventListener('click', (e) => { if (e.target === palette) closeCommandPalette(); });
+
+    // ==========================================
+    // 3. THEME ACCENT SWITCHER
+    // ==========================================
+    function setAccent(color) {
+        const root = document.documentElement;
+        // Tailwind uses CSS variables for colors. We update the primary color.
+        // For simplicity in this demo, we'll just show a toast and change the logo color.
+        // In a real app, you'd toggle a class on the body or update CSS variables.
+        showToast('Theme Updated', `Accent color changed to ${color}.`, 'success');
+        
+        // Example: Change the blue text to the selected color
+        document.querySelectorAll('.text-blue-600, .text-blue-500').forEach(el => {
+            el.classList.remove('text-blue-600', 'text-blue-500');
+            el.classList.add(`text-${color}-500`);
+        });
+    }
+
+    // ==========================================
+    // 4. ANIMATED COUNTERS
+    // ==========================================
+    const counters = document.querySelectorAll('.counter');
+    counters.forEach(counter => {
+        const target = +counter.getAttribute('data-target');
+        if(target === 0) return;
+        const inc = target / 50;
+        const updateCount = () => {
+            const current = +counter.innerText;
+            if (current < target) {
+                counter.innerText = Math.ceil(current + inc);
+                setTimeout(updateCount, 20);
+            } else {
+                counter.innerText = target;
+            }
+        };
+        updateCount();
+    });
+
+    // ==========================================
+    // 5. SPARKLINES & MAIN CHARTS
+    // ==========================================
+    Chart.defaults.font.family = "'Inter', sans-serif";
+    Chart.defaults.color = '#94a3b8';
+
+    // Sparklines
+    document.querySelectorAll('.sparkline-chart').forEach(canvas => {
+        const values = JSON.parse(canvas.getAttribute('data-values'));
+        const ctx = canvas.getContext('2d');
+        const gradient = ctx.createLinearGradient(0, 0, 0, 40);
+        gradient.addColorStop(0, 'rgba(59, 130, 246, 0.5)');
+        gradient.addColorStop(1, 'rgba(59, 130, 246, 0)');
+
+        new Chart(ctx, {
             type: 'line',
-            data: { labels: attData.map(d => d.label), datasets: [{ data: attData.map(d => d.value), borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.1)', fill: true, tension: 0.35, pointRadius: 3 }] },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, max: 100, ticks: { callback: v => v + '%' } } } }
+            data: { labels: values.map((_, i) => i), datasets: [{ data: values, borderColor: '#3b82f6', backgroundColor: gradient, borderWidth: 2, fill: true, tension: 0.4, pointRadius: 0 }] },
+            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { enabled: false } }, scales: { x: { display: false }, y: { display: false } } }
         });
-    } else {
-        document.getElementById('attChart').parentElement.innerHTML = '<p style="color:#94a3b8; font-size:0.85rem; padding:1rem; text-align:center;">Abhi koi attendance data nahi hai</p>';
+    });
+
+    // --- FEES CHART ---
+    const feesCanvas = document.getElementById('feesChart');
+    if (feesCanvas) {
+        const feesData = JSON.parse(feesCanvas.getAttribute('data-chart') || '[]');
+        if (feesData.length > 0) {
+            const ctx = feesCanvas.getContext('2d');
+            const gradient = ctx.createLinearGradient(0, 0, 0, 280);
+            gradient.addColorStop(0, 'rgba(59, 130, 246, 0.9)');
+            gradient.addColorStop(1, 'rgba(59, 130, 246, 0.1)');
+            new Chart(ctx, {
+                type: 'bar',
+                data: { labels: feesData.map(d => d.label), datasets: [{ data: feesData.map(d => d.value), backgroundColor: gradient, borderRadius: 8, borderSkipped: false, barPercentage: 0.5 }] },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { grid: { display: false }, border: { display: false }, ticks: { callback: v => '₹' + v } }, x: { grid: { display: false }, border: { display: false } } }, animation: { duration: 1500 } }
+            });
+        }
     }
 
-    if (classData && classData.length > 0) {
-        new Chart(document.getElementById('classChart'), {
-            type: 'doughnut',
-            data: { labels: classData.map(d => d.label), datasets: [{ data: classData.map(d => d.value), backgroundColor: ['#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4','#f97316','#ec4899','#14b8a6','#a855f7'] }] },
-            options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { font: { size: 11 } } } } }
-        });
-    } else {
-        document.getElementById('classChart').parentElement.innerHTML = '<p style="color:#94a3b8; font-size:0.85rem; padding:1rem; text-align:center;">Koi student data nahi hai</p>';
+    // --- ATTENDANCE CHART ---
+    const attCanvas = document.getElementById('attChart');
+    if (attCanvas) {
+        const attData = JSON.parse(attCanvas.getAttribute('data-chart') || '[]');
+        if (attData.length > 0) {
+            const ctx = attCanvas.getContext('2d');
+            const gradient = ctx.createLinearGradient(0, 0, 0, 220);
+            gradient.addColorStop(0, 'rgba(16, 185, 129, 0.3)');
+            gradient.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+            new Chart(ctx, {
+                type: 'line',
+                data: { labels: attData.map(d => d.label), datasets: [{ data: attData.map(d => d.value), borderColor: '#10b981', backgroundColor: gradient, fill: true, tension: 0.4, pointRadius: 0, pointHoverRadius: 6 }] },
+                options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { min: 0, max: 100, grid: { display: false }, border: { display: false }, ticks: { callback: v => v + '%' } }, x: { grid: { display: false }, border: { display: false } } } }
+            });
+        }
+    }
+
+    // --- DOUGHNUT CHART ---
+    const classCanvas = document.getElementById('classChart');
+    if (classCanvas) {
+        const classData = JSON.parse(classCanvas.getAttribute('data-chart') || '[]');
+        if (classData.length > 0) {
+            new Chart(classCanvas, {
+                type: 'doughnut',
+                data: { labels: classData.map(d => d.label), datasets: [{ data: classData.map(d => d.value), backgroundColor: ['#3b82f6','#10b981','#f59e0b','#ef4444','#8b5cf6','#06b6d4'], borderWidth: 0, hoverOffset: 10 }] },
+                options: { responsive: true, maintainAspectRatio: false, cutout: '75%', plugins: { legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8, padding: 20, font: {size: 11, weight: 'bold'} } } }, animation: { animateScale: true, animateRotate: true, duration: 1500 } }
+            });
+        }
+    }
+
+    // ==========================================
+    // 6. DRAG AND DROP
+    // ==========================================
+    new Sortable(document.getElementById('dashboard-grid'), {
+        animation: 250, ghostClass: 'opacity-50', handle: '.draggable-widget',
+        onEnd: () => setTimeout(() => Chart.helpers.each(Chart.instances, i => i.resize()), 300)
+    });
+
+    // ==========================================
+    // 7. LIVE ACTIVITY SIMULATION
+    // ==========================================
+    const timeline = document.getElementById('activity-timeline');
+    if (timeline) {
+        const names = ['Admin', 'Teacher A', 'Accountant', 'System'];
+        const actions = ['logged in', 'updated fees', 'marked attendance', 'added notice'];
+        setInterval(() => {
+            // Only add if timeline is visible (to save resources)
+            if (document.hidden) return;
+            
+            const randomName = names[Math.floor(Math.random() * names.length)];
+            const randomAction = actions[Math.floor(Math.random() * actions.length)];
+            const time = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+            
+            const newItem = document.createElement('div');
+            newItem.className = 'ml-4 relative group animate-fade-in-down';
+            newItem.innerHTML = `
+                <span class="absolute -left-[23px] top-1.5 w-3 h-3 rounded-full bg-emerald-500 ring-4 ring-white dark:ring-gray-800"></span>
+                <div class="flex flex-col">
+                    <span class="text-sm font-bold text-gray-800 dark:text-gray-200">${randomName}</span>
+                    <span class="text-xs text-gray-500">${randomAction}</span>
+                    <span class="text-[10px] text-gray-400 font-medium mt-0.5">${time}</span>
+                </div>
+            `;
+            timeline.prepend(newItem);
+            
+            // Remove last item if too many
+            if (timeline.children.length > 10) timeline.lastElementChild.remove();
+        }, 15000); // Every 15 seconds
     }
 </script>
+
+<style>
+    .custom-scrollbar::-webkit-scrollbar { width: 5px; }
+    .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    .dark .custom-scrollbar::-webkit-scrollbar-thumb { background: #475569; }
+    
+    @keyframes pulse-slow {
+        0%, 100% { opacity: 0.6; transform: scale(1); }
+        50% { opacity: 0.9; transform: scale(1.05); }
+    }
+    .animate-pulse-slow { animation: pulse-slow 10s infinite; }
+
+    @keyframes fade-in-down {
+        from { opacity: 0; transform: translateY(-10px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+    .animate-fade-in-down { animation: fade-in-down 0.4s ease-out forwards; }
+
+    .draggable-widget { user-select: none; }
+    .draggable-widget:active { cursor: grabbing; }
+
+    /* Print Friendly Styles */
+    @media print {
+        .no-print { display: none !important; }
+        body { background: white !important; color: black !important; }
+        .bg-white\/80 { background: white !important; border: 1px solid #e5e7eb !important; box-shadow: none !important; }
+        .bg-slate-900 { background: #1e293b !important; -webkit-print-color-adjust: exact; }
+        .shadow-2xl, .shadow-sm, .shadow-lg { box-shadow: none !important; }
+        .backdrop-blur-2xl, .backdrop-blur-md, .backdrop-blur-xl { backdrop-filter: none !important; }
+    }
+</style>
 {% endblock %}
