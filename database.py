@@ -2,7 +2,7 @@
 School Management System — Database Layer (Complete, Merged & FIXED)
 ============================================================
 Single-file consolidation of Phase 1 + Phase 2 + Phase 3.
-• No duplicate functions
+• No duplicate functions (every function name defined once)
 • Fixed Dashboard Data Formats (Dict vs List)
 • Removed recursive Bridge Functions
 • Fixed SQL column errors (marks_obtained -> obtained)
@@ -75,12 +75,19 @@ def get_academic_year_options():
 
 def _fy_range(fy_year): return date(fy_year,4,1), date(fy_year+1,3,31)
 def _academic_year_range(year_label):
-    p = year_label.split("-")
+    p = str(year_label).split("-")
     return date(int(p[0]),4,1), date(int(p[0])+1,3,31)
 def _to_bool(val, default=False):
     if val is None: return default
     if isinstance(val, bool): return val
     return str(val).strip().lower() in ("on","true","1","yes","y")
+
+def _parse_sections_list(sections_val):
+    if isinstance(sections_val, list):
+        return [str(s).strip() for s in sections_val if str(s).strip()]
+    if not sections_val:
+        return ["A"]
+    return [s.strip() for s in str(sections_val).split(",") if s.strip()]
 
 # ============================================================
 # SECTION 1 — ADMIN & AUTH
@@ -154,8 +161,6 @@ def update_admin_last_login(admin_id):
 def log_audit(admin_id, username, action, method=None, path=None, details=None, entity=None, ip=None, **kwargs):
     try:
         conn = get_conn(); cur = conn.cursor()
-        
-        # app.py se aane wale entity aur ip ko details mein jod rahe hain
         final_details = details or ""
         if entity:
             final_details += f" | Entity: {entity}"
@@ -167,7 +172,7 @@ def log_audit(admin_id, username, action, method=None, path=None, details=None, 
             (admin_id, username, action, method, path, final_details.strip())
         )
         conn.commit(); cur.close(); conn.close()
-    except Exception: 
+    except Exception:
         pass
 
 def get_audit_logs(limit=100):
@@ -273,14 +278,14 @@ def update_password_by_token(token, new_password):
 # ============================================================
 def create_student(data):
     conn = get_conn(); cur = conn.cursor()
-    # Yahan INSERT mein photo_url add kiya hai aur ek extra %s lagaya hai
     cur.execute("INSERT INTO students (name, roll_no, class_name, section, gender, dob, parent_name, parent_phone, address, admission_date, status, photo_url) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;",
                 (data.get("name"), data.get("roll_no"), data.get("class_name"), data.get("section"),
                  data.get("gender"), data.get("dob") or None, data.get("parent_name"),
                  data.get("parent_phone"), data.get("address"),
                  data.get("admission_date") or None, data.get("status") or "active",
-                 data.get("photo_url") or None)) # <-- Yahan data.get("photo_url") add kiya
+                 data.get("photo_url") or None))
     sid = cur.fetchone()[0]; conn.commit(); cur.close(); conn.close(); return sid
+
 def get_students(search=None, class_name=None, status="active"):
     conn = get_conn(); cur = conn.cursor()
     q = "SELECT id, name, roll_no, class_name, section, parent_phone, status FROM students WHERE 1=1"
@@ -303,13 +308,12 @@ def get_student(student_id):
 
 def update_student(student_id, data):
     conn = get_conn(); cur = conn.cursor()
-    # Yahan query mein photo_url=%s add kiya hai
     cur.execute("UPDATE students SET name=%s, roll_no=%s, class_name=%s, section=%s, gender=%s, dob=%s, parent_name=%s, parent_phone=%s, address=%s, admission_date=%s, status=%s, photo_url=%s WHERE id=%s RETURNING id;",
                 (data.get("name"), data.get("roll_no"), data.get("class_name"), data.get("section"),
                  data.get("gender"), data.get("dob") or None, data.get("parent_name"),
                  data.get("parent_phone"), data.get("address"),
-                 data.get("admission_date") or None, data.get("status") or "active", 
-                 data.get("photo_url") or None, student_id)) # <-- Yahan data.get("photo_url") add kiya hai
+                 data.get("admission_date") or None, data.get("status") or "active",
+                 data.get("photo_url") or None, student_id))
     res = cur.fetchone(); conn.commit(); cur.close(); conn.close(); return res[0] if res else None
 
 def delete_student(student_id):
@@ -561,13 +565,15 @@ def get_exam(exam_id):
 
 def get_exam_details(exam_id):
     conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT * FROM exams WHERE id=%s;", (exam_id,))
-    row = cur.fetchone()
-    if not row:
-        cur.close(); conn.close(); return None
-    cols = [d[0] for d in cur.description]
-    cur.close(); conn.close()
-    return dict(zip(cols, row))
+    try:
+        cur.execute("SELECT * FROM exams WHERE id=%s;", (exam_id,))
+        row = cur.fetchone()
+        if not row:
+            return None
+        cols = [d[0] for d in cur.description]
+        return dict(zip(cols, row))
+    finally:
+        cur.close(); conn.close()
 
 def delete_exam(exam_id):
     conn = get_conn(); cur = conn.cursor()
@@ -740,6 +746,7 @@ def get_parent_info(parent_id):
         return {"id": row[0], "phone": row[1], "name": row[2] or row[1], "email": row[3]}
     except Exception:
         try:
+            conn.rollback()
             cur.execute("SELECT id, phone, name FROM parents WHERE id=%s;", (parent_id,))
             row = cur.fetchone()
             if not row: return None
@@ -951,6 +958,7 @@ def bulk_create_students(rows):
                          r.get("admission_date") or None, "active"))
             inserted += 1
         except Exception as e:
+            conn.rollback()
             failed.append({"row": idx+1, "name": r.get("name","?"), "error": str(e)[:120]})
     conn.commit(); cur.close(); conn.close(); return inserted, failed
 
@@ -1076,6 +1084,7 @@ def backup_all_tables():
                 "count": len(rows),
             }
         except Exception as e:
+            conn.rollback()
             result["tables"][table] = {"error": str(e), "rows": [], "count": 0}
     cur.close(); conn.close(); return result
 
@@ -1093,6 +1102,7 @@ def restore_table(table, rows):
                         [row[c] for c in cols])
             inserted += 1
         except Exception as e:
+            conn.rollback()
             errors.append({"row": idx+1, "error": str(e)[:150]})
     conn.commit(); cur.close(); conn.close()
     try: _reset_sequence(table)
@@ -1117,6 +1127,7 @@ def count_all_rows():
             cur.execute(f"SELECT COUNT(*) FROM {table};")
             result[table] = cur.fetchone()[0]
         except Exception:
+            conn.rollback()
             result[table] = "?"
     cur.close(); conn.close(); return result
 
@@ -1254,17 +1265,15 @@ def get_teacher_timetable(staff_id):
     conn = get_conn(); cur = conn.cursor()
     cur.execute("SELECT day_of_week, period_no, class_name, section, subject FROM timetable WHERE staff_id=%s ORDER BY day_of_week, period_no;", (staff_id,))
     rows = cur.fetchall(); cur.close(); conn.close()
-    return rows  # <-- YEH LINE ADD KARNA ZAROORI THI
+    return rows
 
-# --- NAYA FUNCTION: Absent Teachers Fetch Karne Ke Liye ---
 def get_absent_teachers(date_str):
     """Us specific date par absent teachers ki ID list return karta hai"""
     conn = get_conn(); cur = conn.cursor()
     try:
-        # Yahan apne database column ka naam check kar lein (teacher_id ya staff_id)
         cur.execute("""
-            SELECT teacher_id 
-            FROM teacher_attendance 
+            SELECT teacher_id
+            FROM teacher_attendance
             WHERE date = %s AND status = 'Absent'
         """, (date_str,))
         rows = cur.fetchall()
@@ -1274,10 +1283,6 @@ def get_absent_teachers(date_str):
         return []
     finally:
         cur.close(); conn.close()
-        
-# ============================================================
-# SECTION 16 — SALARY
-# ============================================================
 
 # ============================================================
 # SECTION 16 — SALARY
@@ -2016,24 +2021,42 @@ def get_class_roster(class_name, section=None):
     return [{"id": r[0], "name": r[1], "roll": r[2], "class_name": r[3],
              "section": r[4], "gender": r[5], "phone": r[6], "status": r[7]} for r in rows]
 
-def promote_students(student_ids, to_class, action, new_academic_year=None):
-    if not student_ids: return {"updated": 0}
+def promote_students(student_ids_or_old_class, to_class_or_old_sec, action_or_new_class=None, new_academic_year_or_new_sec=None):
+    """
+    Supports both signatures:
+      1) promote_students(student_ids, to_class, action, new_academic_year=None)
+      2) promote_students(old_class, old_sec, new_class, new_sec)
+    """
     conn = get_conn(); cur = conn.cursor()
-    updated = 0
     try:
-        if action == "promote":
-            cur.execute("UPDATE students SET class_name=%s, status='active' WHERE id = ANY(%s);", (to_class, student_ids))
+        if isinstance(student_ids_or_old_class, (list, tuple, set)):
+            student_ids = list(student_ids_or_old_class)
+            to_class = to_class_or_old_sec
+            action = action_or_new_class or "promote"
+            if not student_ids:
+                return {"updated": 0}
+            if action == "promote":
+                cur.execute("UPDATE students SET class_name=%s, status='active' WHERE id = ANY(%s);", (to_class, student_ids))
+            elif action == "repeat":
+                cur.execute("UPDATE students SET status='active' WHERE id = ANY(%s);", (student_ids,))
+            elif action == "archive":
+                cur.execute("UPDATE students SET status='inactive' WHERE id = ANY(%s);", (student_ids,))
             updated = cur.rowcount
-        elif action == "repeat":
-            cur.execute("UPDATE students SET status='active' WHERE id = ANY(%s);", (student_ids,))
-            updated = cur.rowcount
-        elif action == "archive":
-            cur.execute("UPDATE students SET status='inactive' WHERE id = ANY(%s);", (student_ids,))
-            updated = cur.rowcount
-        conn.commit()
+            conn.commit()
+            return {"updated": updated}
+        else:
+            old_class = student_ids_or_old_class
+            old_sec = to_class_or_old_sec
+            new_class = action_or_new_class
+            new_sec = new_academic_year_or_new_sec
+            cur.execute("UPDATE students SET class_name=%s, section=%s WHERE class_name=%s AND section=%s AND status='active'",
+                        (new_class, new_sec, old_class, old_sec))
+            conn.commit()
+            return True
     except Exception as e:
-        conn.rollback(); cur.close(); conn.close(); raise e
-    cur.close(); conn.close(); return {"updated": updated}
+        conn.rollback(); raise e
+    finally:
+        cur.close(); conn.close()
 
 def log_promotion(from_class, to_class, academic_year, total, promoted, repeated, archived, admin_id):
     conn = get_conn(); cur = conn.cursor()
@@ -2481,6 +2504,7 @@ def get_discount_types(active_only=True):
                  "is_active": r[6]} for r in rows]
     except Exception:
         try:
+            conn.rollback()
             cur.execute("SELECT id, name, category, discount_type, value FROM discount_types ORDER BY name;")
             rows = cur.fetchall()
             return [{"id": r[0], "name": r[1], "category": r[2], "discount_type": r[3],
@@ -2538,6 +2562,7 @@ def get_student_discounts(student_id, active_only=True):
                  "effective_value": float(r[3]) if r[3] else float(r[12] or 0)} for r in rows]
     except Exception:
         try:
+            conn.rollback()
             q2 = """SELECT sd.id, sd.student_id, sd.discount_type_id, sd.custom_value,
                            sd.reason, sd.is_active, sd.created_at,
                            dt.name, dt.discount_type, dt.value
@@ -2884,6 +2909,7 @@ def delete_enquiry(enquiry_id):
         conn.rollback(); raise
     finally:
         cur.close(); conn.close()
+
 def count_new_enquiries():
     conn = get_conn(); cur = conn.cursor()
     try:
@@ -2892,6 +2918,7 @@ def count_new_enquiries():
         return count
     finally:
         cur.close(); conn.close()
+
 def get_testimonials(limit=10):
     conn = get_conn(); cur = conn.cursor()
     try:
@@ -3903,7 +3930,7 @@ def create_chat_thread(parent_id, subject, first_message="", student_id=None, pa
                                   first_message or "", parent_name)
 
 # ============================================================
-# SECTION 39 — ONLINE EXAMS (admin + unified helpers)
+# SECTION 39 — ONLINE EXAMS & ACADEMIC REPORTS
 # ============================================================
 def get_student_attempts(student_id, class_name=None):
     conn = get_conn(); cur = conn.cursor()
@@ -4007,1596 +4034,690 @@ def submit_attempt(attempt_id, answers_dict):
             total_marks += qinfo["marks"]
             cur.execute("INSERT INTO online_exam_answers (attempt_id, question_id, selected_option, is_correct) VALUES (%s,%s,%s,%s) ON CONFLICT (attempt_id, question_id) DO UPDATE SET selected_option=EXCLUDED.selected_option, is_correct=EXCLUDED.is_correct;",
                         (attempt_id, qid, selected, is_correct))
-        cur.execute("UPDATE online_exam_attempts SET submitted_at=NOW(), score=%s, total_marks=%s, status='submitted' WHERE id=%s AND status='in_progress' RETURNING id;",
+        cur.execute("UPDATE online_exam_attempts SET submitted_at=NOW(), score=%s, total_marks=%s, status='submitted' WHERE id=%s;",
                     (total_score, total_marks, attempt_id))
-        res = cur.fetchone(); conn.commit()
-        if not res: return None
-        return {"score": total_score, "total_marks": total_marks}
-    except Exception as e:
-        conn.rollback(); raise e
+        conn.commit()
+        return {"score": total_score, "total_marks": total_marks,
+                "percent": round((total_score / total_marks) * 100, 1) if total_marks > 0 else 0}
     finally:
         cur.close(); conn.close()
 
 def get_attempt_answers(attempt_id):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("SELECT a.question_id, a.selected_option, a.is_correct, q.question_no, q.question_text, q.option_a, q.option_b, q.option_c, q.option_d, q.correct_option, q.marks FROM online_exam_answers a JOIN online_exam_questions q ON q.id = a.question_id WHERE a.attempt_id=%s ORDER BY q.question_no;", (attempt_id,))
-        rows = cur.fetchall()
-        return [{"qid": r[0], "selected": r[1], "is_correct": r[2],
-                 "q_no": r[3], "text": r[4], "a": r[5], "b": r[6],
-                 "c": r[7], "d": r[8], "correct": r[9],
-                 "marks": r[10] or 1} for r in rows]
+        cur.execute("SELECT question_id, selected_option, is_correct FROM online_exam_answers WHERE attempt_id=%s;", (attempt_id,))
+        return {r[0]: {"selected": r[1], "is_correct": r[2]} for r in cur.fetchall()}
     finally:
         cur.close(); conn.close()
 
-def create_online_exam(title, class_name, subject, duration_minutes=30,
-                        total_marks=100, created_by=None,
-                        start_date=None, end_date=None, instructions=None,
-                        is_published=False, shuffle_questions=False,
-                        start_time=None, end_time=None, is_active=None):
-    start_date = start_date or start_time
-    end_date = end_date or end_time
-    if is_active is not None: is_published = is_active
+def get_online_exams(class_name=None, published_only=False):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("""INSERT INTO online_exams (title, class_name, subject, duration_minutes, total_marks,
-                       instructions, start_date, end_date, is_published, shuffle_questions, created_by)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
-                    (title, class_name, subject, duration_minutes, total_marks,
-                     instructions, start_date, end_date, is_published,
-                     shuffle_questions, created_by))
-        eid = cur.fetchone()[0]; conn.commit(); return eid
-    except Exception:
-        conn.rollback(); raise
-    finally:
-        cur.close(); conn.close()
-
-def get_online_exams(class_name=None, status=None):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        q = "SELECT id, title, class_name, subject, start_date, end_date, duration_minutes, total_marks, is_published FROM online_exams WHERE 1=1"
+        q = """SELECT e.id, e.title, e.class_name, e.subject, e.duration_minutes,
+                      e.total_marks, e.start_date, e.end_date, e.is_published,
+                      e.created_at,
+                      (SELECT COUNT(*) FROM online_exam_questions WHERE exam_id=e.id) AS q_count,
+                      (SELECT COUNT(*) FROM online_exam_attempts WHERE exam_id=e.id) AS attempt_count
+               FROM online_exams e WHERE 1=1"""
         params = []
-        if class_name: q += " AND class_name=%s"; params.append(class_name)
-        if status in ('active','published'): q += " AND is_published = TRUE"
-        elif status == 'draft': q += " AND is_published = FALSE"
-        q += " ORDER BY start_date DESC NULLS LAST;"
+        if class_name: q += " AND e.class_name=%s"; params.append(class_name)
+        if published_only: q += " AND e.is_published=TRUE"
+        q += " ORDER BY e.created_at DESC;"
         cur.execute(q, tuple(params)); rows = cur.fetchall()
         return [{"id": r[0], "title": r[1], "class_name": r[2], "subject": r[3],
-                 "start_date": r[4], "start_time": r[4], "end_date": r[5],
-                 "end_time": r[5], "duration_minutes": r[6], "total_marks": r[7],
-                 "is_published": r[8], "is_active": r[8]} for r in rows]
+                 "duration": r[4], "duration_minutes": r[4], "total_marks": r[5],
+                 "start_date": r[6], "start_time": r[6], "end_date": r[7],
+                 "end_time": r[7], "is_published": r[8], "is_active": r[8],
+                 "created_at": r[9], "q_count": r[10] or 0,
+                 "question_count": r[10] or 0, "attempt_count": r[11] or 0} for r in rows]
     finally:
         cur.close(); conn.close()
 
-def update_online_exam(exam_id, title=None, start_date=None, end_date=None,
-                        duration_minutes=None, total_marks=None,
-                        start_time=None, end_time=None, instructions=None,
-                        is_published=None, shuffle_questions=None, **kwargs):
-    start_date = start_date or start_time
-    end_date = end_date or end_time
+def create_online_exam(data, admin_id):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("""UPDATE online_exams SET
-                         title = COALESCE(%s, title),
-                         start_date = COALESCE(%s, start_date),
-                         end_date = COALESCE(%s, end_date),
-                         duration_minutes = COALESCE(%s, duration_minutes),
-                         total_marks = COALESCE(%s, total_marks),
-                         instructions = COALESCE(%s, instructions),
-                         is_published = COALESCE(%s, is_published),
-                         shuffle_questions = COALESCE(%s, shuffle_questions)
-                       WHERE id=%s;""",
-                    (title, start_date, end_date, duration_minutes, total_marks,
-                     instructions, is_published, shuffle_questions, exam_id))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); raise
+        cur.execute("INSERT INTO online_exams (title, class_name, subject, duration_minutes, total_marks, instructions, start_date, end_date, is_published, shuffle_questions, created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;",
+                    (data.get("title"), data.get("class_name"), data.get("subject"),
+                     int(data.get("duration") or data.get("duration_minutes") or 30),
+                     int(data.get("total_marks") or 100), data.get("instructions"),
+                     data.get("start_date") or data.get("start_time") or None,
+                     data.get("end_date") or data.get("end_time") or None,
+                     _to_bool(data.get("is_published") or data.get("is_active")),
+                     _to_bool(data.get("shuffle_questions")), admin_id))
+        eid = cur.fetchone()[0]; conn.commit(); return eid
     finally:
         cur.close(); conn.close()
 
-def delete_online_exam(exam_id):
+def update_online_exam(eid, data):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("DELETE FROM online_exam_answers WHERE attempt_id IN (SELECT id FROM online_exam_attempts WHERE exam_id=%s);", (exam_id,))
-        cur.execute("DELETE FROM online_exam_attempts WHERE exam_id=%s;", (exam_id,))
-        cur.execute("DELETE FROM online_exam_questions WHERE exam_id=%s;", (exam_id,))
-        cur.execute("DELETE FROM online_exams WHERE id=%s;", (exam_id,))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); raise
+        cur.execute("UPDATE online_exams SET title=%s, class_name=%s, subject=%s, duration_minutes=%s, total_marks=%s, instructions=%s, start_date=%s, end_date=%s, is_published=%s, shuffle_questions=%s WHERE id=%s RETURNING id;",
+                    (data.get("title"), data.get("class_name"), data.get("subject"),
+                     int(data.get("duration") or data.get("duration_minutes") or 30),
+                     int(data.get("total_marks") or 100), data.get("instructions"),
+                     data.get("start_date") or data.get("start_time") or None,
+                     data.get("end_date") or data.get("end_time") or None,
+                     _to_bool(data.get("is_published") or data.get("is_active")),
+                     _to_bool(data.get("shuffle_questions")), eid))
+        res = cur.fetchone(); conn.commit(); return res[0] if res else None
     finally:
         cur.close(); conn.close()
 
-def toggle_exam_publish(exam_id, is_published):
+def delete_online_exam(eid):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("UPDATE online_exams SET is_published = %s WHERE id = %s;",
-                    (_to_bool(is_published), exam_id))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
+        cur.execute("DELETE FROM online_exams WHERE id=%s;", (eid,)); conn.commit(); return True
     finally:
         cur.close(); conn.close()
-
-def add_exam_question(exam_id, question_text, option_a, option_b, option_c,
-                       option_d, correct_option, marks=1, question_no=None):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        if question_no is None:
-            cur.execute("SELECT COALESCE(MAX(question_no), 0) + 1 FROM online_exam_questions WHERE exam_id=%s;", (exam_id,))
-            question_no = cur.fetchone()[0]
-        cur.execute("""INSERT INTO online_exam_questions
-                       (exam_id, question_no, question_text, option_a, option_b,
-                        option_c, option_d, correct_option, marks)
-                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
-                    (exam_id, question_no, question_text, option_a, option_b,
-                     option_c, option_d, correct_option, marks))
-        qid = cur.fetchone()[0]; conn.commit(); return qid
-    except Exception:
-        conn.rollback(); raise
-    finally:
-        cur.close(); conn.close()
-
-def delete_exam_question(question_id):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("DELETE FROM online_exam_answers WHERE question_id=%s;", (question_id,))
-        cur.execute("DELETE FROM online_exam_questions WHERE id=%s;", (question_id,))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def get_exam_results(exam_id):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""SELECT a.id, a.exam_id, a.student_id, s.name as student_name,
-                              s.roll_no, a.score as marks_obtained, a.total_marks,
-                              a.status, a.submitted_at
-                       FROM online_exam_attempts a
-                       JOIN students s ON s.id = a.student_id
-                       WHERE a.exam_id=%s ORDER BY a.score DESC;""", (exam_id,))
-        rows = cur.fetchall()
-        return [{"id": r[0], "exam_id": r[1], "student_id": r[2],
-                 "student_name": r[3], "roll_no": r[4],
-                 "marks_obtained": r[5] or 0, "total_marks": r[6] or 0,
-                 "status": r[7], "submitted_at": r[8]} for r in rows]
-    finally:
-        cur.close(); conn.close()
-
-def get_student_year_report(student_id, academic_year):
-    try:
-        start, end = _academic_year_range(academic_year)
-    except Exception:
-        return None
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT id, name, roll_no, class_name, section, gender, dob, parent_name, parent_phone, address, admission_date, photo_url FROM students WHERE id=%s;", (student_id,))
-        srow = cur.fetchone()
-        if not srow: return None
-        student = {"id": srow[0], "name": srow[1], "roll": srow[2], "class_name": srow[3],
-                   "section": srow[4], "gender": srow[5], "dob": srow[6],
-                   "parent_name": srow[7], "parent_phone": srow[8], "address": srow[9],
-                   "admission_date": srow[10], "photo_url": srow[11]}
-        class_name = student["class_name"]
-        cur.execute("SELECT id, name, exam_date, subjects, max_marks FROM exams WHERE class_name=%s AND exam_date BETWEEN %s AND %s ORDER BY exam_date, id;",
-                    (class_name, start, end))
-        exams = [{"id": r[0], "name": r[1], "exam_date": r[2],
-                  "subjects": r[3] or [], "max_marks": r[4] or 100} for r in cur.fetchall()]
-        exam_results, all_subjects_set, total_obtained_all, total_max_all = [], set(), 0, 0
-        for e in exams:
-            cur.execute("SELECT subject, obtained FROM marks WHERE exam_id=%s AND student_id=%s;", (e["id"], student_id))
-            marks = {r[0]: r[1] for r in cur.fetchall()}
-            if not marks: continue
-            obtained_total = sum(v for v in marks.values() if v is not None)
-            max_total = e["max_marks"] * len(e["subjects"])
-            pct = round((obtained_total / max_total * 100), 1) if max_total > 0 else 0
-            grade = "A+" if pct>=90 else "A" if pct>=80 else "B" if pct>=70 else "C" if pct>=60 else "D" if pct>=33 else "F"
-            exam_results.append({"name": e["name"], "date": e["exam_date"], "marks": marks,
-                                 "obtained": obtained_total, "max": max_total,
-                                 "percent": pct, "grade": grade})
-            total_obtained_all += obtained_total; total_max_all += max_total
-            for subj in e["subjects"]: all_subjects_set.add(subj)
-        all_subjects = sorted(all_subjects_set)
-        subject_averages = {}
-        for subj in all_subjects:
-            scores = []
-            for er in exam_results:
-                if subj in er["marks"] and er["marks"][subj] is not None:
-                    ex = next((e for e in exams if e["name"] == er["name"]), None)
-                    max_m = ex["max_marks"] if ex else 100
-                    scores.append(er["marks"][subj] / max_m * 100)
-            subject_averages[subj] = round(sum(scores) / len(scores), 1) if scores else None
-        overall_pct = round((total_obtained_all / total_max_all * 100), 1) if total_max_all > 0 else 0
-        overall_grade = "A+" if overall_pct>=90 else "A" if overall_pct>=80 else "B" if overall_pct>=70 else "C" if overall_pct>=60 else "D" if overall_pct>=33 else "F"
-        cur.execute("SELECT COUNT(*) FILTER (WHERE status='present'), COUNT(*) FILTER (WHERE status='absent'), COUNT(*) FILTER (WHERE status='late'), COUNT(*) FILTER (WHERE status='leave'), COUNT(*) FROM attendance WHERE student_id=%s AND date BETWEEN %s AND %s;", (student_id, start, end))
-        ar = cur.fetchone()
-        att_total, att_present = ar[4] or 0, ar[0] or 0
-        att_pct = round((att_present / att_total * 100), 1) if att_total > 0 else 0
-        attendance = {"present": att_present, "absent": ar[1] or 0,
-                      "late": ar[2] or 0, "leave": ar[3] or 0,
-                      "total": att_total, "percent": att_pct}
-        start_month, end_month = start.strftime("%Y-%m"), end.strftime("%Y-%m")
-        cur.execute("SELECT COALESCE(SUM(total_amount), 0) FROM bills WHERE student_id=%s AND month BETWEEN %s AND %s;", (student_id, start_month, end_month))
-        fee_billed = float(cur.fetchone()[0] or 0)
-        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE student_id=%s AND month BETWEEN %s AND %s;", (student_id, start_month, end_month))
-        fee_paid = float(cur.fetchone()[0] or 0)
-        fee_cleared = (fee_paid >= fee_billed and fee_billed > 0) or fee_billed == 0
-        fee_status = {"billed": fee_billed, "paid": fee_paid,
-                      "pending": max(fee_billed - fee_paid, 0), "cleared": fee_cleared}
-        cur.execute("SELECT s.id, COALESCE(SUM(m.obtained), 0) AS total FROM students s JOIN marks m ON m.student_id = s.id JOIN exams e ON e.id = m.exam_id WHERE s.status='active' AND s.class_name=%s AND e.exam_date BETWEEN %s AND %s GROUP BY s.id ORDER BY total DESC;",
-                    (class_name, start, end))
-        ranks = cur.fetchall()
-        class_rank, class_total = None, len(ranks)
-        for i, r in enumerate(ranks):
-            if r[0] == student_id: class_rank = i + 1; break
-        cur.execute("SELECT teacher_remark, principal_remark, conduct FROM report_card_remarks WHERE student_id=%s AND academic_year=%s;", (student_id, academic_year))
-        rr = cur.fetchone()
-        remarks = {"teacher_remark": rr[0] if rr else "",
-                   "principal_remark": rr[1] if rr else "",
-                   "conduct": rr[2] if rr else "Good"}
-        return {"student": student, "academic_year": academic_year,
-                "exams": exam_results, "all_subjects": all_subjects,
-                "subject_averages": subject_averages,
-                "total_obtained": total_obtained_all, "total_max": total_max_all,
-                "overall_percent": overall_pct, "overall_grade": overall_grade,
-                "attendance": attendance, "fee_status": fee_status,
-                "class_rank": class_rank, "class_total": class_total, "remarks": remarks}
-    finally:
-        cur.close(); conn.close()
-
-# ============================================================
-# SECTION 40 — HALL TICKET & SEATING
-# ============================================================
-def get_exam_students_for_tickets(exam_id):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT class_name, name, exam_date FROM exams WHERE id=%s;", (exam_id,))
-        exam_row = cur.fetchone()
-        if not exam_row: return []
-        class_name, exam_title, exam_date = exam_row[0], exam_row[1], exam_row[2]
-        cur.execute("""SELECT s.id, s.name, s.roll_no, s.class_name, s.section,
-                              es.room_no, es.seat_no
-                       FROM students s
-                       LEFT JOIN exam_seating es ON es.student_id = s.id AND es.exam_id = %s
-                       WHERE s.class_name = %s AND s.status = 'active'
-                       ORDER BY s.roll_no ASC;""", (exam_id, class_name))
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "roll_no": r[2], "class_name": r[3],
-                 "section": r[4], "exam_title": exam_title, "exam_date": exam_date,
-                 "room_no": r[5], "seat_no": r[6]} for r in rows]
-    except Exception as e:
-        print(f"Error get_exam_students_for_tickets: {e}"); return []
-    finally:
-        cur.close(); conn.close()
-
-def set_exam_seating(exam_id, student_id, room_no, seat_no):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("INSERT INTO exam_seating (exam_id, student_id, room_no, seat_no) VALUES (%s,%s,%s,%s) ON CONFLICT (exam_id, student_id) DO UPDATE SET room_no = EXCLUDED.room_no, seat_no = EXCLUDED.seat_no;",
-                    (exam_id, student_id, room_no, seat_no))
-        conn.commit(); return True
-    except Exception as e:
-        conn.rollback(); print(f"Error set_exam_seating: {e}"); return False
-    finally:
-        cur.close(); conn.close()
-
-def clear_exam_seating(exam_id):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("DELETE FROM exam_seating WHERE exam_id = %s;", (exam_id,))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def auto_assign_seating(exam_id, room_capacity=30):
-    try:
-        room_capacity = int(room_capacity)
-    except (ValueError, TypeError):
-        room_capacity = 30
-        
-    clear_exam_seating(exam_id)
-    
-    # ✅ IMPORTANT: Yeh function aapko Dictionary ka list return karna chahiye
-    students = get_exam_students_for_tickets(exam_id)
-    
-    if not students:
-        return False
-        
-    conn = get_conn()
-    cur = conn.cursor()
-    
-    try:
-        room_num, seat_num = 1, 1
-        
-        for s in students:
-            # Agar capacity cross ho jaye toh naya room
-            if seat_num > room_capacity:
-                room_num += 1
-                seat_num = 1
-                
-            # Data insert karein (Ensure karein ki columns ke naam sahi hon)
-            cur.execute(
-                "INSERT INTO exam_seating (exam_id, student_id, room_no, seat_no) VALUES (%s, %s, %s, %s);",
-                (exam_id, s["id"], str(room_num), str(seat_num))
-            )
-            seat_num += 1
-            
-        conn.commit()
-        return True
-    except Exception as e:
-        conn.rollback()
-        print(f"Error auto assigning seating: {e}")
-        return False
-    finally:
-        cur.close()
-        conn.close()
-def get_exam_seating_summary(exam_id):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT room_no, COUNT(student_id) as student_count FROM exam_seating WHERE exam_id = %s GROUP BY room_no ORDER BY room_no;", (exam_id,))
-        rows = cur.fetchall()
-        return [{"room_no": r[0], "student_count": r[1]} for r in rows]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-# ============================================================
-# SECTION 41 — REPORT CARDS
-# ============================================================
-def save_report_card_remarks(exam_id=None, student_id=None, remarks=None,
-                              teacher_remark=None, principal_remark=None,
-                              conduct=None, academic_year=None):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        try:
-            cur.execute("INSERT INTO report_card_remarks (student_id, academic_year, teacher_remark, principal_remark, conduct) VALUES (%s,%s,%s,%s,%s) ON CONFLICT (student_id, academic_year) DO UPDATE SET teacher_remark = EXCLUDED.teacher_remark, principal_remark = EXCLUDED.principal_remark, conduct = EXCLUDED.conduct;",
-                        (student_id, academic_year or get_current_academic_year(),
-                         teacher_remark, principal_remark, conduct or "Good"))
-            conn.commit(); return True
-        except Exception:
-            conn.rollback()
-            cur.execute("INSERT INTO report_card_remarks (exam_id, student_id, remarks, updated_at) VALUES (%s,%s,%s,NOW()) ON CONFLICT (exam_id, student_id) DO UPDATE SET remarks = EXCLUDED.remarks, updated_at = NOW();",
-                        (exam_id, student_id, remarks))
-            conn.commit(); return True
-    except Exception as e:
-        conn.rollback(); print(f"Error save_report_card_remarks: {e}"); return False
-    finally:
-        cur.close(); conn.close()
-
-def get_class_report_card_summary(class_name, academic_year):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        start, end = _academic_year_range(academic_year)
-        cur.execute("""SELECT s.id, s.name, s.roll_no,
-                              COALESCE(SUM(m.obtained), 0) as total_obtained,
-                              COALESCE(COUNT(m.id) * 100, 0) as total_max
-                       FROM students s
-                       LEFT JOIN marks m ON s.id = m.student_id
-                       LEFT JOIN exams e ON m.exam_id = e.id AND e.exam_date BETWEEN %s AND %s
-                       WHERE s.class_name = %s AND s.status = 'active'
-                       GROUP BY s.id, s.name, s.roll_no ORDER BY s.roll_no ASC;""",
-                    (start, end, class_name))
-        rows = cur.fetchall(); out = []
-        for r in rows:
-            total_obtained = float(r[3] or 0); total_max = float(r[4] or 0)
-            percentage = round((total_obtained / total_max * 100), 2) if total_max > 0 else 0.0
-            out.append({"id": r[0], "name": r[1], "roll_no": r[2],
-                        "total_obtained": total_obtained, "total_max": total_max,
-                        "percentage": percentage})
-        return out
-    except Exception as e:
-        print(f"Error get_class_report_card_summary: {e}"); return []
-    finally:
-        cur.close(); conn.close()
-
-# ============================================================
-# SECTION 42 — PASSWORD RESET (OTP FLOW)
-# ============================================================
-def find_user_for_reset(identifier):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        try:
-            cur.execute("SELECT id, username, email, phone, full_name FROM admins WHERE username = %s OR email = %s OR phone = %s LIMIT 1;",
-                        (identifier, identifier, identifier))
-            row = cur.fetchone()
-            if row:
-                return {"id": row[0], "username": row[1], "email": row[2],
-                        "phone": row[3], "full_name": row[4]}
-        except Exception:
-            conn.rollback()
-        cur.execute("SELECT id, username, full_name FROM admins WHERE username = %s LIMIT 1;", (identifier,))
-        row = cur.fetchone()
-        if row:
-            return {"id": row[0], "username": row[1], "email": None,
-                    "phone": None, "full_name": row[2]}
-        return None
-    finally:
-        cur.close(); conn.close()
-
-def create_password_reset(admin_id, otp, expires_at):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("UPDATE password_resets SET used = TRUE WHERE admin_id = %s AND used = FALSE;", (admin_id,))
-        cur.execute("INSERT INTO password_resets (admin_id, otp, expires_at, used) VALUES (%s,%s,%s,FALSE) RETURNING id;",
-                    (admin_id, otp, expires_at))
-        reset_id = cur.fetchone()[0]; conn.commit(); return reset_id
-    except Exception as e:
-        conn.rollback(); print(f"Error create_password_reset: {e}"); return False
-    finally:
-        cur.close(); conn.close()
-
-def verify_password_otp(identifier, otp):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""SELECT pr.id, pr.admin_id FROM password_resets pr JOIN admins a ON pr.admin_id = a.id
-                       WHERE (a.username = %s OR a.email = %s OR a.phone = %s) AND pr.otp = %s
-                         AND pr.expires_at > NOW() AND pr.used = FALSE LIMIT 1;""",
-                    (identifier, identifier, identifier, otp))
-        row = cur.fetchone()
-        if row: return {"reset_id": row[0], "admin_id": row[1]}
-        return None
-    except Exception as e:
-        print(f"Error verify_password_otp: {e}"); return None
-    finally:
-        cur.close(); conn.close()
-
-def consume_password_reset(reset_id, admin_id, new_password_hash):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("UPDATE admins SET password_hash = %s WHERE id = %s;", (new_password_hash, admin_id))
-        cur.execute("UPDATE password_resets SET used = TRUE WHERE id = %s;", (reset_id,))
-        conn.commit(); return True
-    except Exception as e:
-        conn.rollback(); print(f"Error consume_password_reset: {e}"); return False
-    finally:
-        cur.close(); conn.close()
-
-# ============================================================
-# SECTION 43 — SMS
-# ============================================================
-def get_sms_templates():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT id, name, body FROM sms_templates ORDER BY name;")
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "body": r[2]} for r in rows]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def get_sms_template(template_name):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT body FROM sms_templates WHERE name = %s LIMIT 1;", (template_name,))
-        row = cur.fetchone(); return row[0] if row else ""
-    except Exception: return ""
-    finally:
-        cur.close(); conn.close()
-
-def log_sms(student_id, phone, message, admin_id=None, sms_type=None, status="sent"):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        try:
-            cur.execute("INSERT INTO sms_logs (student_id, phone, message, sent_by, sms_type, status, sent_at) VALUES (%s,%s,%s,%s,%s,%s,NOW()) RETURNING id;",
-                        (student_id, phone, message, admin_id, sms_type or "general", status))
-            lid = cur.fetchone()[0]; conn.commit(); return lid
-        except Exception:
-            conn.rollback()
-            cur.execute("INSERT INTO sms_logs (student_id, phone, message, sms_type, status, sent_at) VALUES (%s,%s,%s,%s,%s,NOW()) RETURNING id;",
-                        (student_id, phone, message, sms_type or "general", status))
-            lid = cur.fetchone()[0]; conn.commit(); return lid
-    except Exception:
-        conn.rollback()
-        try:
-            cur.execute("INSERT INTO sms_logs (student_id, phone, message) VALUES (%s,%s,%s) RETURNING id;",
-                        (student_id, phone, message))
-            lid = cur.fetchone()[0]; conn.commit(); return lid
-        except Exception as e:
-            conn.rollback(); raise e
-    finally:
-        cur.close(); conn.close()
-
-def get_recent_sms_logs(limit=50):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT l.id, l.sent_at, l.phone, s.name, s.class_name FROM sms_logs l LEFT JOIN students s ON s.id = l.student_id ORDER BY l.sent_at DESC LIMIT %s;", (limit,))
-        rows = cur.fetchall()
-        return [{"id": r[0], "sent_at": r[1], "phone": r[2],
-                 "student_name": r[3], "class_name": r[4]} for r in rows]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def was_sms_sent_to_student_today(student_id, sms_type):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT 1 FROM sms_logs WHERE student_id = %s AND sms_type = %s AND DATE(sent_at) = CURRENT_DATE LIMIT 1;",
-                    (student_id, sms_type))
-        return cur.fetchone() is not None
-    except Exception: return False
-    finally:
-        cur.close(); conn.close()
-
-def get_fee_defaulters_for_sms():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""SELECT id, name, parent_phone FROM students
-                       WHERE status = 'active' AND id NOT IN (
-                         SELECT student_id FROM fee_payments WHERE month = TO_CHAR(NOW(), 'YYYY-MM'))
-                       LIMIT 100;""")
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "phone": r[2]} for r in rows if r[2]]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def get_absentees_today_for_sms():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT s.id, s.name, s.parent_phone FROM attendance a JOIN students s ON a.student_id = s.id WHERE a.date = CURRENT_DATE AND a.status = 'absent';")
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "phone": r[2]} for r in rows if r[2]]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def get_library_overdue_for_sms():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""SELECT s.id, s.name, s.parent_phone, b.title
-                       FROM book_issues bi
-                       JOIN students s ON bi.student_id = s.id
-                       JOIN books b ON bi.book_id = b.id
-                       WHERE bi.return_date IS NULL AND bi.due_date < CURRENT_DATE;""")
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "phone": r[2], "book_title": r[3]} for r in rows if r[2]]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def get_upcoming_events_for_sms(days=1):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT id, title, start_date FROM events WHERE start_date BETWEEN CURRENT_DATE AND CURRENT_DATE + INTERVAL '%s days';", (days,))
-        rows = cur.fetchall()
-        return [{"id": r[0], "title": r[1], "event_date": r[2]} for r in rows]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-def get_students_with_low_attendance_for_sms(threshold=75):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""SELECT s.id, s.name, s.parent_phone,
-                              (COUNT(CASE WHEN a.status = 'present' THEN 1 END) * 100.0 / COUNT(a.id)) as percentage
-                       FROM students s JOIN attendance a ON s.id = a.student_id
-                       WHERE s.status = 'active'
-                       GROUP BY s.id, s.name, s.parent_phone
-                       HAVING (COUNT(CASE WHEN a.status = 'present' THEN 1 END) * 100.0 / COUNT(a.id)) < %s;""",
-                    (threshold,))
-        rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "phone": r[2], "percentage": r[3]} for r in rows if r[2]]
-    except Exception: return []
-    finally:
-        cur.close(); conn.close()
-
-# ============================================================
-# SECTION 44 — SYSTEM & DASHBOARD WIDGETS
-# ============================================================
-def get_system_stats():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT COUNT(*) FROM students;"); st = cur.fetchone()[0] or 0
-        cur.execute("SELECT COUNT(*) FROM staff;"); sf = cur.fetchone()[0] or 0
-        return {"total_students": st, "total_staff": sf, "status": "Online"}
-    except Exception:
-        return {"total_students": 0, "total_staff": 0, "status": "Error"}
-    finally:
-        cur.close(); conn.close()
-
-def get_today_snapshot():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        today = datetime.now().date()
-        # Attendance
-        cur.execute("SELECT COUNT(*) FILTER (WHERE status='present'), COUNT(*) FILTER (WHERE status='absent'), COUNT(*) FROM attendance WHERE date = %s;", (today,))
-        att_row = cur.fetchone()
-        att_present, att_absent, att_total = att_row[0] or 0, att_row[1] or 0, att_row[2] or 0
-        
-        # Fees
-        cur.execute("SELECT COALESCE(SUM(amount), 0), COUNT(*) FROM fee_payments WHERE DATE(paid_at) = %s;", (today,))
-        fee_row = cur.fetchone()
-        fees_amount, fees_count = float(fee_row[0] or 0), fee_row[1] or 0
-        
-        # Homework due
-        cur.execute("SELECT COUNT(*) FROM homework WHERE due_date = %s;", (today,))
-        hw_due = cur.fetchone()[0] or 0
-        
-        return {
-            "attendance": {"marked": att_total, "present": att_present, "absent": att_absent},
-            "fees_today": {"amount": fees_amount, "count": fees_count},
-            "homework_due": hw_due
-        }
-    except Exception as e:
-        print(f"Snapshot error: {e}")
-        return {"attendance": {"marked": 0, "present": 0, "absent": 0}, "fees_today": {"amount": 0, "count": 0}, "homework_due": 0}
-    finally:
-        cur.close(); conn.close()
-
-def get_month_fee_progress():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        month_str = datetime.now().strftime("%Y-%m")
-        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE month = %s;", (month_str,))
-        collected = float(cur.fetchone()[0] or 0)
-        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM fee_structure;")
-        target = float(cur.fetchone()[0] or 0)
-        percent = round((collected / target) * 100, 1) if target > 0 else 0
-        return {"month": month_str, "collected": collected, "target": target, "percent": percent, "pending": max(target - collected, 0)}
-    except Exception as e:
-        return {"month": "", "collected": 0, "target": 0, "percent": 0, "pending": 0}
-    finally:
-        cur.close(); conn.close()
-
-def get_birthdays_today():
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""
-            SELECT id, name, class_name, section, dob 
-            FROM students 
-            WHERE EXTRACT(MONTH FROM dob) = EXTRACT(MONTH FROM CURRENT_DATE)
-              AND EXTRACT(DAY FROM dob) = EXTRACT(DAY FROM CURRENT_DATE)
-              AND status = 'active';
-        """)
-        rows = cur.fetchall()
-        out = []
-        for r in rows:
-            age = None
-            if r[4]:
-                today = date.today()
-                age = today.year - r[4].year - ((today.month, today.day) < (r[4].month, r[4].day))
-            out.append({"id": r[0], "name": r[1], "class_name": r[2], "section": r[3], "age": age})
-        return out
-    except Exception:
-        return []
-    finally:
-        cur.close(); conn.close()
-
-def get_recent_activity(limit=10):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT admin_username, action, details, created_at FROM audit_logs ORDER BY created_at DESC LIMIT %s;", (limit,))
-        rows = cur.fetchall()
-        return [{"admin": r[0], "action": r[1], "entity": r[2], "created_at": r[3]} for r in rows]
-    except Exception:
-        return []
-    finally:
-        cur.close(); conn.close()
-
-def get_top_performers(limit=5):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT id, name FROM exams ORDER BY id DESC LIMIT 1;")
-        exam_row = cur.fetchone()
-        exam = {"id": exam_row[0], "name": exam_row[1]} if exam_row else {"id": None, "name": "N/A"}
-        
-        if not exam["id"]:
-            return {"exam": exam, "students": []}
-
-        cur.execute("""
-            SELECT s.id, s.name, s.roll_no, SUM(m.marks_obtained) as total
-            FROM students s
-            JOIN marks m ON s.id = m.student_id
-            WHERE s.status = 'active' AND m.exam_id = %s
-            GROUP BY s.id, s.name, s.roll_no
-            ORDER BY total DESC
-            LIMIT %s;
-        """, (exam["id"], limit))
-        rows = cur.fetchall()
-        students = [{"id": r[0], "name": r[1], "roll": r[2], "total": float(r[3] or 0)} for r in rows]
-        return {"exam": exam, "students": students}
-    except Exception as e:
-        print(f"Error in get_top_performers: {e}")
-        return {"exam": {"name": "N/A"}, "students": []}
-    finally:
-        cur.close(); conn.close()
-
-def get_class_attendance_today():
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""
-            SELECT s.class_name, 
-                   COUNT(a.id) FILTER (WHERE a.status='present') as present,
-                   COUNT(s.id) as total
-            FROM students s
-            LEFT JOIN attendance a ON a.student_id = s.id AND a.date = %s
-            WHERE s.status = 'active'
-            GROUP BY s.class_name
-            ORDER BY s.class_name;
-        """, (date_str,))
-        rows = cur.fetchall()
-        out = []
-        for r in rows:
-            c_name, present, total = r[0] or "Unassigned", r[1] or 0, r[2] or 0
-            percent = round((present / total) * 100, 1) if total > 0 else 0
-            out.append({"class_name": c_name, "present": present, "total": total, "percent": percent})
-        return out
-    except Exception:
-        return []
-    finally:
-        cur.close(); conn.close()
-
-def get_staff_attendance_today_summary_dashboard():
-    """Specific summary for dashboard"""
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""
-            SELECT COUNT(*) FILTER (WHERE sa.status='present'), 
-                   COUNT(*) FILTER (WHERE sa.status='absent'), 
-                   COUNT(*) FILTER (WHERE sa.status='leave'),
-                   COUNT(s.id)
-            FROM staff s
-            LEFT JOIN staff_attendance sa ON sa.staff_id = s.id AND sa.date = %s
-            WHERE s.status = 'active';
-        """, (date_str,))
-        row = cur.fetchone()
-        present, absent, leave, total = row[0] or 0, row[1] or 0, row[2] or 0, row[3] or 0
-        unmarked = total - (present + absent + leave)
-        return {"present": present, "absent": absent, "leave": leave, "unmarked": unmarked}
-    except Exception:
-        return {"present": 0, "absent": 0, "leave": 0, "unmarked": 0}
-    finally:
-        cur.close(); conn.close()
-
-def get_visitors_summary_dashboard():
-    """Specific summary for dashboard"""
-    date_str = datetime.now().strftime("%Y-%m-%d")
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("""
-            SELECT COUNT(*) FILTER (WHERE check_out IS NULL) as currently_in,
-                   COUNT(*) as total_today,
-                   COUNT(*) FILTER (WHERE purpose = 'meeting') as meetings
-            FROM visitors
-            WHERE DATE(check_in) = %s;
-        """, (date_str,))
-        row = cur.fetchone()
-        return {"currently_in": row[0] or 0, "total_today": row[1] or 0, "meetings": row[2] or 0}
-    except Exception:
-        return {"currently_in": 0, "total_today": 0, "meetings": 0}
-    finally:
-        cur.close(); conn.close()
-# ==========================================
-# ==== ULTIMATE CLASSES & AUTOMATION ========
-# ==========================================
-
-def get_classes_stats():
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("""
-        SELECT COUNT(DISTINCT c.id), COALESCE(SUM(c.capacity), 0), 
-        (SELECT COUNT(*) FROM students WHERE status='active') 
-        FROM school_classes c WHERE c.is_active = TRUE;
-    """)
-    r = cur.fetchone()
-    cur.close(); conn.close()
-    tc, tcap, ts = r[0] or 0, r[1] or 0, r[2] or 0
-    occ = round((ts / tcap * 100), 1) if tcap > 0 else 0
-    return {"total_classes": tc, "total_capacity": tcap, "total_students": ts, "occupancy": occ}
-
-def get_advanced_classes_list(search=None, is_active=True):
-    conn = get_conn(); cur = conn.cursor()
-    q = """
-        SELECT c.id, c.class_name, c.section, c.capacity, c.class_teacher, c.subjects, c.academic_year, COUNT(s.id)
-        FROM school_classes c
-        LEFT JOIN students s ON s.class_name = c.class_name AND s.section = c.section AND s.status = 'active'
-        WHERE c.is_active = %s
-    """
-    params = [is_active]
-    if search:
-        q += " AND (c.class_name ILIKE %s OR c.class_teacher ILIKE %s)"
-        params.extend([f"%{search}%", f"%{search}%"])
-    q += " GROUP BY c.id ORDER BY c.class_name, c.section;"
-    cur.execute(q, tuple(params))
-    rows = cur.fetchall()
-    cur.close(); conn.close()
-    return [{"id": r[0], "class_name": r[1], "section": r[2], "capacity": r[3], "class_teacher": r[4], "subjects": r[5], "academic_year": r[6], "student_count": r[7]} for r in rows]
-
-def get_class_by_id(class_id):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT id, class_name, section, capacity, class_teacher, subjects, academic_year FROM school_classes WHERE id=%s", (class_id,))
-    row = cur.fetchone()
-    cur.close(); conn.close()
-    if row:
-        return {"id": row[0], "class_name": row[1], "section": row[2], "capacity": row[3], "class_teacher": row[4], "subjects": row[5], "academic_year": row[6]}
-    return None
-
-def create_new_class(class_name, section, capacity, class_teacher, subjects, academic_year):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("INSERT INTO school_classes (class_name, section, capacity, class_teacher, subjects, academic_year) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id;", 
-                    (class_name, section, capacity, class_teacher, subjects, academic_year))
-        cid = cur.fetchone()[0]; conn.commit(); return cid
-    except Exception as e:
-        conn.rollback(); print(e); return None
-    finally:
-        cur.close(); conn.close()
-
-def update_class_details(class_id, class_name, section, capacity, class_teacher, subjects, academic_year):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("UPDATE school_classes SET class_name=%s, section=%s, capacity=%s, class_teacher=%s, subjects=%s, academic_year=%s WHERE id=%s;", 
-                    (class_name, section, capacity, class_teacher, subjects, academic_year, class_id))
-        conn.commit(); return True
-    except Exception as e:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def archive_class(class_id):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE school_classes SET is_active = FALSE WHERE id=%s;", (class_id,))
-    conn.commit(); cur.close(); conn.close()
-
-def restore_class(class_id):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("UPDATE school_classes SET is_active = TRUE WHERE id=%s;", (class_id,))
-    conn.commit(); cur.close(); conn.close()
-
-def promote_students(old_class, old_sec, new_class, new_sec):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("UPDATE students SET class_name=%s, section=%s WHERE class_name=%s AND section=%s AND status='active'", 
-                    (new_class, new_sec, old_class, old_sec))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def add_section_to_class(class_id, new_section, capacity, class_teacher):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("SELECT class_name, subjects, academic_year FROM school_classes WHERE id=%s", (class_id,))
-        row = cur.fetchone()
-        if not row: return False
-        c_name, sub, ay = row
-        cur.execute("INSERT INTO school_classes (class_name, section, capacity, class_teacher, subjects, academic_year) VALUES (%s,%s,%s,%s,%s,%s)", 
-                    (c_name, new_section, capacity, class_teacher, sub, ay))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-# ==== SUBJECTS ====
-def get_class_subjects(class_id):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT id, subject_name, teacher_name FROM class_subjects WHERE class_id=%s ORDER BY id", (class_id,))
-    rows = cur.fetchall()
-    cur.close(); conn.close()
-    return [{"id": r[0], "subject_name": r[1], "teacher_name": r[2]} for r in rows]
-
-def add_class_subject(class_id, subject_name, teacher_name):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("INSERT INTO class_subjects (class_id, subject_name, teacher_name) VALUES (%s,%s,%s)", (class_id, subject_name, teacher_name))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def delete_class_subject(subject_id):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("DELETE FROM class_subjects WHERE id=%s", (subject_id,))
-    conn.commit(); cur.close(); conn.close()
-
-# ==== TRANSFER & AUTOMATION ====
-def transfer_student(student_id, new_class, new_sec):
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        cur.execute("UPDATE students SET class_name=%s, section=%s WHERE id=%s", (new_class, new_sec, student_id))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-
-def get_class_students_for_export(class_name, section):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT roll_no, name, gender, parent_name, parent_phone FROM students WHERE class_name=%s AND section=%s AND status='active' ORDER BY CAST(roll_no AS INTEGER)", (class_name, section))
-    rows = cur.fetchall()
-    cur.close(); conn.close()
-    return rows
-
-# 1. Auto Roll Number
-def get_next_roll_number(class_name, section):
-    conn = get_conn(); cur = conn.cursor()
-    cur.execute("SELECT MAX(CAST(roll_no AS INTEGER)) FROM students WHERE class_name=%s AND section=%s AND roll_no ~ '^[0-9]+$'", (class_name, section))
-    max_roll = cur.fetchone()[0]
-    cur.close(); conn.close()
-    return (max_roll or 0) + 1
-
-# 2. Auto Default Subjects
-def auto_assign_subjects(class_id):
-    default_subjects = ["Mathematics", "Science", "English", "Hindi", "Social Science"]
-    conn = get_conn(); cur = conn.cursor()
-    try:
-        for sub in default_subjects:
-            cur.execute("SELECT id FROM class_subjects WHERE class_id=%s AND subject_name=%s", (class_id, sub))
-            if not cur.fetchone():
-                cur.execute("INSERT INTO class_subjects (class_id, subject_name) VALUES (%s, %s)", (class_id, sub))
-        conn.commit(); return True
-    except Exception:
-        conn.rollback(); return False
-    finally:
-        cur.close(); conn.close()
-# ============================================================
-# PATCH BLOCK — MISSING FUNCTIONS FOR MODULES
-# ============================================================
 
 def toggle_exam_publish(eid):
-    return toggle_publish_online_exam(eid)
-
-
-def get_next_roll_number(class_name=None, section=None):
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        q = "SELECT roll_no FROM students WHERE roll_no IS NOT NULL AND roll_no != ''"
-        params = []
-        if class_name:
-            q += " AND class_name = %s"
-            params.append(class_name)
-        if section:
-            q += " AND section = %s"
-            params.append(section)
-        cur.execute(q, tuple(params))
-        rows = cur.fetchall()
-
-        max_num = 0
-        for (r_no,) in rows:
-            digits = "".join(ch for ch in str(r_no) if ch.isdigit())
-            if digits:
-                val = int(digits)
-                if val > max_num:
-                    max_num = val
-        return str(max_num + 1)
-    except Exception as e:
-        print(f"Error get_next_roll_number: {e}")
-        return "1"
+        cur.execute("UPDATE online_exams SET is_published = NOT COALESCE(is_published, FALSE) WHERE id=%s RETURNING is_published;", (eid,))
+        row = cur.fetchone(); conn.commit()
+        return bool(row[0]) if row else False
+    except Exception:
+        conn.rollback(); return False
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def get_student_year_report(student_id, academic_year=None):
-    year_label = academic_year or get_current_academic_year()
-    start_date, end_date = _academic_year_range(year_label)
-    conn = get_conn()
-    cur = conn.cursor()
+def add_exam_question(eid, data):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        student = get_student(student_id)
-        if not student:
-            return None
-
-        s_info = {
-            "id": student[0],
-            "name": student[1],
-            "roll_no": student[2],
-            "class_name": student[3],
-            "section": student[4],
-            "gender": student[5],
-            "dob": student[6],
-            "parent_name": student[7],
-            "parent_phone": student[8],
-            "status": student[11],
-            "photo_url": student[13],
-        }
-
-        cur.execute(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE status = 'present') AS present,
-                COUNT(*) FILTER (WHERE status = 'absent') AS absent,
-                COUNT(*) FILTER (WHERE status = 'late') AS late,
-                COUNT(*) FILTER (WHERE status = 'leave') AS leave_days,
-                COUNT(*) AS total
-            FROM attendance
-            WHERE student_id = %s AND date BETWEEN %s AND %s;
-            """,
-            (student_id, start_date, end_date),
-        )
-        a_row = cur.fetchone() or (0, 0, 0, 0, 0)
-        present, absent, late, leave_days, total_att = [int(x or 0) for x in a_row]
-        att_pct = round(((present + late * 0.5) / total_att) * 100, 1) if total_att else 0
-
-        cur.execute(
-            """
-            SELECT COALESCE(SUM(amount), 0), COUNT(*)
-            FROM fee_payments
-            WHERE student_id = %s AND DATE(paid_at) BETWEEN %s AND %s;
-            """,
-            (student_id, start_date, end_date),
-        )
-        f_row = cur.fetchone() or (0, 0)
-        fees_paid = float(f_row[0] or 0)
-        payments_count = int(f_row[1] or 0)
-
-        cur.execute(
-            """
-            SELECT e.id, e.name, e.exam_date, e.max_marks,
-                   COALESCE(SUM(m.obtained), 0) AS total_obtained,
-                   COUNT(m.id) AS subject_count
-            FROM exams e
-            JOIN marks m ON m.exam_id = e.id AND m.student_id = %s
-            WHERE e.exam_date IS NULL OR (e.exam_date BETWEEN %s AND %s)
-            GROUP BY e.id, e.name, e.exam_date, e.max_marks
-            ORDER BY e.exam_date DESC NULLS LAST, e.id DESC;
-            """,
-            (student_id, start_date, end_date),
-        )
-        exams = []
-        for r in cur.fetchall():
-            sub_cnt = int(r[5] or 0)
-            max_m = float(r[3] or 100) * sub_cnt if sub_cnt else float(r[3] or 100)
-            obt_m = float(r[4] or 0)
-            pct = round((obt_m / max_m) * 100, 1) if max_m > 0 else 0
-            exams.append({
-                "id": r[0],
-                "name": r[1],
-                "exam_date": r[2],
-                "obtained": obt_m,
-                "max_marks": max_m,
-                "percent": pct,
-            })
-
-        return {
-            "academic_year": year_label,
-            "student": s_info,
-            "attendance": {
-                "present": present,
-                "absent": absent,
-                "late": late,
-                "leave": leave_days,
-                "total": total_att,
-                "percent": att_pct,
-            },
-            "fees": {
-                "total_paid": fees_paid,
-                "payments_count": payments_count,
-            },
-            "exams": exams,
-        }
+        cur.execute("SELECT COALESCE(MAX(question_no), 0) + 1 FROM online_exam_questions WHERE exam_id=%s;", (eid,))
+        next_no = cur.fetchone()[0]
+        cur.execute("INSERT INTO online_exam_questions (exam_id, question_no, question_text, option_a, option_b, option_c, option_d, correct_option, marks) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;",
+                    (eid, next_no, data.get("question_text") or data.get("text"),
+                     data.get("option_a") or data.get("a"),
+                     data.get("option_b") or data.get("b"),
+                     data.get("option_c") or data.get("c"),
+                     data.get("option_d") or data.get("d"),
+                     (data.get("correct_option") or data.get("correct") or "a").lower(),
+                     int(data.get("marks") or 1)))
+        qid = cur.fetchone()[0]; conn.commit(); return qid
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def _parse_sections_list(sections_val):
-    if isinstance(sections_val, list):
-        return [str(s).strip() for s in sections_val if str(s).strip()]
-    if not sections_val:
-        return ["A"]
-    return [s.strip() for s in str(sections_val).split(",") if s.strip()]
-
-
-def get_advanced_classes_list(include_archived=False, search=None, is_active=None):
-    conn = get_conn()
-    cur = conn.cursor()
+def delete_exam_question(qid):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        q = """
-            SELECT
-                c.id,
-                c.class_name,
-                COALESCE(c.sections, 'A') AS sections,
-                COALESCE(c.monthly_fee, 0) AS monthly_fee,
-                COALESCE(c.is_archived, FALSE) AS is_archived,
-                c.class_teacher_id,
-                st.name AS class_teacher_name,
-                c.room_no,
-                c.academic_year,
-                COUNT(s.id) AS student_count
-            FROM classes c
-            LEFT JOIN staff st ON st.id = c.class_teacher_id
-            LEFT JOIN students s ON s.class_name = c.class_name AND s.status = 'active'
-            WHERE 1=1
-        """
-        params = []
-        if is_active is not None:
-            want_active = str(is_active).strip().lower() in ("true", "1", "yes", "active")
-            q += " AND COALESCE(c.is_archived, FALSE) = %s"
-            params.append(not want_active)
-        elif not include_archived:
-            q += " AND COALESCE(c.is_archived, FALSE) = FALSE"
+        cur.execute("DELETE FROM online_exam_questions WHERE id=%s;", (qid,)); conn.commit(); return True
+    finally:
+        cur.close(); conn.close()
 
-        if search:
-            q += " AND (c.class_name ILIKE %s OR COALESCE(st.name, '') ILIKE %s OR COALESCE(c.room_no, '') ILIKE %s)"
-            like = f"%{search.strip()}%"
-            params.extend([like, like, like])
-
-        q += """
-            GROUP BY c.id, c.class_name, c.sections, c.monthly_fee,
-                     c.is_archived, c.class_teacher_id, st.name,
-                     c.room_no, c.academic_year
-            ORDER BY c.id ASC;
-        """
-        cur.execute(q, tuple(params))
+def get_exam_attempts_list(eid):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT a.id, a.student_id, s.name, s.roll_no, s.class_name, s.section, a.started_at, a.submitted_at, a.score, a.total_marks, a.status FROM online_exam_attempts a JOIN students s ON s.id = a.student_id WHERE a.exam_id=%s ORDER BY a.score DESC NULLS LAST, a.submitted_at ASC;", (eid,))
         rows = cur.fetchall()
-        out = []
+        return [{"id": r[0], "student_id": r[1], "student_name": r[2],
+                 "roll": r[3], "class_name": r[4], "section": r[5],
+                 "started_at": r[6], "submitted_at": r[7], "score": r[8] or 0,
+                 "total_marks": r[9] or 0, "status": r[10]} for r in rows]
+    finally:
+        cur.close(); conn.close()
+
+def get_online_exam_stats(eid):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE status='submitted'), COALESCE(AVG(score) FILTER (WHERE status='submitted'), 0), COALESCE(MAX(score) FILTER (WHERE status='submitted'), 0) FROM online_exam_attempts WHERE exam_id=%s;", (eid,))
+        row = cur.fetchone()
+        return {"total_attempts": row[0] or 0, "submitted": row[1] or 0,
+                "avg_score": round(float(row[2] or 0), 1), "top_score": row[3] or 0}
+    finally:
+        cur.close(); conn.close()
+
+def get_top_performers(class_name=None, limit=5):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT s.id, s.name, s.class_name, s.section,
+                      COALESCE(AVG(m.obtained), 0) AS avg_marks
+               FROM students s
+               LEFT JOIN marks m ON m.student_id = s.id
+               WHERE s.status = 'active'"""
+        params = []
+        if class_name: q += " AND s.class_name = %s"; params.append(class_name)
+        q += " GROUP BY s.id, s.name, s.class_name, s.section ORDER BY avg_marks DESC LIMIT %s;"
+        params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        return [{"id": r[0], "name": r[1], "class_name": r[2],
+                 "section": r[3], "avg_marks": round(float(r[4] or 0), 1)} for r in rows]
+    finally:
+        cur.close(); conn.close()
+
+def get_class_academic_summary(class_name):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*) FROM students WHERE class_name=%s AND status='active';", (class_name,))
+        student_count = cur.fetchone()[0] or 0
+        cur.execute("SELECT COUNT(*) FROM exams WHERE class_name=%s;", (class_name,))
+        exam_count = cur.fetchone()[0] or 0
+        cur.execute("SELECT COALESCE(AVG(m.obtained), 0) FROM marks m JOIN exams e ON e.id=m.exam_id WHERE e.class_name=%s;", (class_name,))
+        avg_marks = round(float(cur.fetchone()[0] or 0), 1)
+        return {"class_name": class_name, "student_count": student_count,
+                "exam_count": exam_count, "avg_marks": avg_marks}
+    finally:
+        cur.close(); conn.close()
+
+def get_student_year_report(student_id, year_or_start=None, end_date=None):
+    """Supports get_student_year_report(student_id, year_str) and (student_id, start_date, end_date)."""
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if end_date is not None and year_or_start is not None:
+            start_d, end_d = year_or_start, end_date
+        elif year_or_start and "-" in str(year_or_start):
+            start_d, end_d = _academic_year_range(str(year_or_start))
+        elif year_or_start:
+            start_d, end_d = _fy_range(int(year_or_start))
+        else:
+            start_d, end_d = _academic_year_range(_academic_year_for_cert())
+
+        cur.execute("SELECT COUNT(*) FILTER (WHERE status='present'), COUNT(*) FILTER (WHERE status='absent'), COUNT(*) FILTER (WHERE status IN ('present','absent','late','leave')) FROM attendance WHERE student_id=%s AND date BETWEEN %s AND %s;",
+                    (student_id, start_d, end_d))
+        att_r = cur.fetchone(); total_att = att_r[2] or 0
+        att_pct = round(((att_r[0] or 0) / total_att * 100), 1) if total_att > 0 else 0
+
+        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE student_id=%s AND DATE(paid_at) BETWEEN %s AND %s;",
+                    (student_id, start_d, end_d))
+        fees_paid = float(cur.fetchone()[0] or 0)
+
+        cur.execute("SELECT e.name, e.subject, m.obtained, e.max_marks FROM marks m JOIN exams e ON e.id = m.exam_id WHERE m.student_id=%s AND (e.exam_date IS NULL OR e.exam_date BETWEEN %s AND %s);",
+                    (student_id, start_d, end_d))
+        exams_data = [{"exam": r[0], "subject": r[1], "marks": float(r[2] or 0), "max": float(r[3] or 100)} for r in cur.fetchall()]
+        return {"attendance": {"present": att_r[0] or 0, "absent": att_r[1] or 0,
+                               "total": total_att, "percent": att_pct},
+                "fees_paid": fees_paid, "exams": exams_data}
+    finally:
+        cur.close(); conn.close()
+
+# ============================================================
+# SECTION 40 — HALL TICKETS & REPORT CARDS
+# ============================================================
+def get_hall_ticket_data(class_name, exam_id=None, section=None, student_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, name, roll_no, class_name, section, gender, dob, parent_name, parent_phone, photo_url FROM students WHERE status='active' AND class_name=%s"
+        params = [class_name]
+        if student_id: q += " AND id=%s"; params.append(student_id)
+        if section: q += " AND section=%s"; params.append(section)
+        q += " ORDER BY section, roll_no, name;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        students = []
         for r in rows:
-            secs = _parse_sections_list(r[2])
-            out.append({
-                "id": r[0],
-                "class_name": r[1],
-                "sections_raw": r[2],
-                "sections": secs,
-                "monthly_fee": float(r[3] or 0),
-                "is_archived": bool(r[4]),
-                "class_teacher_id": r[5],
-                "class_teacher_name": r[6] or "",
-                "room_no": r[7] or "",
-                "academic_year": r[8] or get_current_academic_year(),
-                "student_count": int(r[9] or 0),
-            })
-        return out
-    except Exception as e:
-        conn.rollback()
-        print(f"Error get_advanced_classes_list: {e}")
-        return []
+            students.append({"id": r[0], "name": r[1], "roll": r[2],
+                             "class_name": r[3], "section": r[4], "gender": r[5],
+                             "dob": r[6], "parent_name": r[7], "phone": r[8],
+                             "photo_url": r[9]})
+        exam = None
+        if exam_id:
+            cur.execute("SELECT id, name, class_name, exam_date, subjects, max_marks FROM exams WHERE id=%s;", (exam_id,))
+            er = cur.fetchone()
+            if er:
+                exam = {"id": er[0], "name": er[1], "class_name": er[2],
+                        "exam_date": er[3], "subjects": er[4] or [], "max_marks": er[5]}
+        return {"students": students, "exam": exam, "class_name": class_name}
     finally:
-        cur.close()
-        conn.close()
-      
+        cur.close(); conn.close()
 
-
-def create_new_class(data):
-    conn = get_conn()
-    cur = conn.cursor()
+def get_report_card_data(class_name, exam_id, section=None, student_id=None):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        class_name = (data.get("class_name") or "").strip()
-        if not class_name:
-            raise ValueError("Class name is required")
-        secs = _parse_sections_list(data.get("sections"))
-        sections_str = ",".join(secs) if secs else "A"
-        monthly_fee = float(data.get("monthly_fee") or 0)
-        class_teacher_id = int(data["class_teacher_id"]) if data.get("class_teacher_id") else None
-        room_no = (data.get("room_no") or "").strip() or None
-        academic_year = (data.get("academic_year") or "").strip() or get_current_academic_year()
-
-        cur.execute(
-            """
-            INSERT INTO classes (class_name, sections, monthly_fee, class_teacher_id, room_no, academic_year, is_archived)
-            VALUES (%s, %s, %s, %s, %s, %s, FALSE)
-            RETURNING id;
-            """,
-            (class_name, sections_str, monthly_fee, class_teacher_id, room_no, academic_year),
-        )
-        cid = cur.fetchone()[0]
-
-        if monthly_fee > 0:
-            cur.execute(
-                "SELECT 1 FROM fee_structure WHERE class_name = %s AND LOWER(fee_type) = 'tuition' LIMIT 1;",
-                (class_name,),
-            )
-            if not cur.fetchone():
-                cur.execute(
-                    "INSERT INTO fee_structure (class_name, fee_type, amount, frequency) VALUES (%s, 'Tuition', %s, 'monthly');",
-                    (class_name, monthly_fee),
-                )
-
-        conn.commit()
-        return cid
-    except Exception as e:
-        conn.rollback()
-        print(f"Error create_new_class: {e}")
-        raise
+        cur.execute("SELECT id, name, class_name, exam_date, subjects, max_marks FROM exams WHERE id=%s;", (exam_id,))
+        er = cur.fetchone()
+        if not er: return None
+        exam = {"id": er[0], "name": er[1], "class_name": er[2],
+                "exam_date": er[3], "subjects": er[4] or [], "max_marks": er[5]}
+        q = "SELECT id, name, roll_no, class_name, section, parent_name, dob FROM students WHERE status='active' AND class_name=%s"
+        params = [class_name]
+        if student_id: q += " AND id=%s"; params.append(student_id)
+        if section: q += " AND section=%s"; params.append(section)
+        q += " ORDER BY section, roll_no, name;"
+        cur.execute(q, tuple(params)); srows = cur.fetchall()
+        cur.execute("SELECT student_id, subject, obtained FROM marks WHERE exam_id=%s;", (exam_id,))
+        marks_map = {}
+        for mr in cur.fetchall(): marks_map.setdefault(mr[0], {})[mr[1]] = float(mr[2] or 0)
+        students = []
+        for sr in srows:
+            sid = sr[0]; s_marks = marks_map.get(sid, {})
+            total = sum(s_marks.values())
+            max_total = len(exam["subjects"]) * (exam["max_marks"] or 100) if exam["subjects"] else (exam["max_marks"] or 100)
+            pct = round((total / max_total) * 100, 1) if max_total > 0 else 0
+            if pct >= 85: grade = "A+"
+            elif pct >= 70: grade = "A"
+            elif pct >= 55: grade = "B"
+            elif pct >= 40: grade = "C"
+            elif pct >= 33: grade = "D"
+            else: grade = "F"
+            students.append({"id": sid, "name": sr[1], "roll": sr[2],
+                             "class_name": sr[3], "section": sr[4],
+                             "parent_name": sr[5], "dob": sr[6],
+                             "marks": s_marks, "total": total,
+                             "max_total": max_total, "percent": pct,
+                             "grade": grade, "passed": pct >= 33})
+        return {"exam": exam, "students": students}
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
+# ============================================================
+# SECTION 41 — PASSWORD OTP
+# ============================================================
+def generate_otp(): return f"{_random.randint(100000, 999999)}"
 
-def archive_class(class_id):
-    conn = get_conn()
-    cur = conn.cursor()
+def create_password_otp(user_type, contact, otp, expires_minutes=10):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute(
-            "UPDATE classes SET is_archived = TRUE WHERE id = %s RETURNING id;",
-            (class_id,),
-        )
-        res = cur.fetchone()
-        conn.commit()
-        return bool(res)
-    except Exception as e:
-        conn.rollback()
-        print(f"Error archive_class: {e}")
-        return False
+        cur.execute("DELETE FROM password_otps WHERE contact=%s AND user_type=%s;", (contact, user_type))
+        cur.execute("INSERT INTO password_otps (user_type, contact, otp, expires_at) VALUES (%s,%s,%s, NOW() + INTERVAL '%s minutes') RETURNING id;",
+                    (user_type, contact, otp, expires_minutes))
+        oid = cur.fetchone()[0]; conn.commit(); return oid
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def restore_class(class_id):
-    conn = get_conn()
-    cur = conn.cursor()
+def verify_password_otp(user_type, contact, otp):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute(
-            "UPDATE classes SET is_archived = FALSE WHERE id = %s RETURNING id;",
-            (class_id,),
-        )
-        res = cur.fetchone()
-        conn.commit()
-        return bool(res)
-    except Exception as e:
-        conn.rollback()
-        print(f"Error restore_class: {e}")
-        return False
+        cur.execute("SELECT id FROM password_otps WHERE user_type=%s AND contact=%s AND otp=%s AND expires_at > NOW() AND is_used=FALSE LIMIT 1;",
+                    (user_type, contact, otp))
+        row = cur.fetchone(); return row[0] if row else None
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def get_class_by_id(class_id):
-    conn = get_conn()
-    cur = conn.cursor()
+def mark_otp_used(otp_id):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute(
-            """
-            SELECT
-                c.id,
-                c.class_name,
-                COALESCE(c.sections, 'A') AS sections,
-                COALESCE(c.monthly_fee, 0) AS monthly_fee,
-                COALESCE(c.is_archived, FALSE) AS is_archived,
-                c.class_teacher_id,
-                st.name AS class_teacher_name,
-                c.room_no,
-                c.academic_year
-            FROM classes c
-            LEFT JOIN staff st ON st.id = c.class_teacher_id
-            WHERE c.id = %s;
-            """,
-            (class_id,),
-        )
-        r = cur.fetchone()
-        if not r:
-            return None
-        return {
-            "id": r[0],
-            "class_name": r[1],
-            "sections_raw": r[2],
-            "sections": _parse_sections_list(r[2]),
-            "monthly_fee": float(r[3] or 0),
-            "is_archived": bool(r[4]),
-            "class_teacher_id": r[5],
-            "class_teacher_name": r[6] or "",
-            "room_no": r[7] or "",
-            "academic_year": r[8] or get_current_academic_year(),
-        }
-    except Exception as e:
-        print(f"Error get_class_by_id: {e}")
+        cur.execute("UPDATE password_otps SET is_used=TRUE WHERE id=%s;", (otp_id,)); conn.commit()
+    finally:
+        cur.close(); conn.close()
+
+def reset_password_via_otp(user_type, contact, new_password):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        hashed = generate_password_hash(new_password)
+        if user_type == "admin":
+            cur.execute("UPDATE admins SET password_hash=%s WHERE username=%s;", (hashed, contact))
+        elif user_type == "parent":
+            cur.execute("UPDATE parents SET password_hash=%s WHERE phone=%s;", (hashed, contact))
+        elif user_type == "teacher":
+            cur.execute("UPDATE teachers SET password_hash=%s WHERE username=%s;", (hashed, contact))
+        conn.commit(); return cur.rowcount > 0
+    finally:
+        cur.close(); conn.close()
+
+def get_user_contact_by_identifier(user_type, identifier):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if user_type == "admin":
+            cur.execute("SELECT id, username, full_name FROM admins WHERE username=%s AND is_active=TRUE LIMIT 1;", (identifier,))
+            r = cur.fetchone()
+            return {"id": r[0], "contact": r[1], "name": r[2]} if r else None
+        elif user_type == "parent":
+            cur.execute("SELECT id, phone, name FROM parents WHERE phone=%s LIMIT 1;", (identifier,))
+            r = cur.fetchone()
+            return {"id": r[0], "contact": r[1], "name": r[2]} if r else None
+        elif user_type == "teacher":
+            cur.execute("SELECT t.id, t.username, s.name FROM teachers t JOIN staff s ON s.id=t.staff_id WHERE t.username=%s LIMIT 1;", (identifier,))
+            r = cur.fetchone()
+            return {"id": r[0], "contact": r[1], "name": r[2]} if r else None
         return None
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def update_class_details(class_id, data):
-    conn = get_conn()
-    cur = conn.cursor()
+# ============================================================
+# SECTION 42 — SMS LOGS
+# ============================================================
+def log_sms(phone, message, template_id=None, student_id=None, status="queued", provider_msg_id=None):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        class_name = (data.get("class_name") or "").strip()
-        if not class_name:
-            raise ValueError("Class name is required")
-        secs = _parse_sections_list(data.get("sections"))
-        sections_str = ",".join(secs) if secs else "A"
-        monthly_fee = float(data.get("monthly_fee") or 0)
-        class_teacher_id = int(data["class_teacher_id"]) if data.get("class_teacher_id") else None
-        room_no = (data.get("room_no") or "").strip() or None
-        academic_year = (data.get("academic_year") or "").strip() or get_current_academic_year()
-
-        cur.execute(
-            """
-            UPDATE classes
-            SET class_name = %s,
-                sections = %s,
-                monthly_fee = %s,
-                class_teacher_id = %s,
-                room_no = %s,
-                academic_year = %s
-            WHERE id = %s
-            RETURNING id;
-            """,
-            (class_name, sections_str, monthly_fee, class_teacher_id, room_no, academic_year, class_id),
-        )
-        res = cur.fetchone()
-        conn.commit()
-        return res[0] if res else None
-    except Exception as e:
-        conn.rollback()
-        print(f"Error update_class_details: {e}")
-        raise
+        cur.execute("INSERT INTO sms_logs (phone, message, template_id, student_id, status, provider_msg_id) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id;",
+                    (phone, message, template_id, student_id, status, provider_msg_id))
+        sid = cur.fetchone()[0]; conn.commit(); return sid
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
+def update_sms_status(sms_id, status, provider_msg_id=None, error_msg=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE sms_logs SET status=%s, provider_msg_id=%s, error_msg=%s, sent_at=NOW() WHERE id=%s;",
+                    (status, provider_msg_id, error_msg, sms_id))
+        conn.commit()
+    finally:
+        cur.close(); conn.close()
+
+def get_sms_logs(limit=100, status=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT sl.id, sl.phone, sl.message, sl.status, sl.provider_msg_id, sl.error_msg, sl.created_at, sl.sent_at, s.name AS student_name, s.class_name, wt.name AS template_name FROM sms_logs sl LEFT JOIN students s ON s.id = sl.student_id LEFT JOIN whatsapp_templates wt ON wt.id = sl.template_id WHERE 1=1"
+        params = []
+        if status: q += " AND sl.status=%s"; params.append(status)
+        q += " ORDER BY sl.created_at DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        return [{"id": r[0], "phone": r[1], "message": r[2], "status": r[3],
+                 "provider_msg_id": r[4], "error": r[5], "created_at": r[6],
+                 "sent_at": r[7], "student_name": r[8], "class_name": r[9],
+                 "template_name": r[10]} for r in rows]
+    finally:
+        cur.close(); conn.close()
+
+def get_sms_stats():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE status='sent'), COUNT(*) FILTER (WHERE status='delivered'), COUNT(*) FILTER (WHERE status='failed'), COUNT(*) FILTER (WHERE status='queued') FROM sms_logs;")
+        row = cur.fetchone()
+        return {"total": row[0] or 0, "sent": row[1] or 0,
+                "delivered": row[2] or 0, "failed": row[3] or 0,
+                "queued": row[4] or 0}
+    finally:
+        cur.close(); conn.close()
+
+def was_sms_sent_recently(student_id, template_id, days=7):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT sent_at FROM sms_logs WHERE student_id=%s AND template_id=%s AND sent_at > NOW() - INTERVAL '%s days' ORDER BY sent_at DESC LIMIT 1;",
+                    (student_id, template_id, days))
+        row = cur.fetchone(); return row[0] if row else None
+    finally:
+        cur.close(); conn.close()
+
+# ============================================================
+# SECTION 43 — SYSTEM & ADVANCED CLASSES
+# ============================================================
+def get_db_info():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT version();")
+        db_version = cur.fetchone()[0]
+        cur.execute("SELECT pg_size_pretty(pg_database_size(current_database()));")
+        db_size = cur.fetchone()[0]
+        cur.execute("SELECT current_database();")
+        db_name = cur.fetchone()[0]
+        cur.execute("SELECT count(*) FROM pg_stat_activity;")
+        connections = cur.fetchone()[0]
+        return {"version": db_version, "size": db_size,
+                "database": db_name, "active_connections": connections}
+    finally:
+        cur.close(); conn.close()
+
+def get_table_row_counts():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT schemaname, relname, n_live_tup
+                       FROM pg_stat_user_tables
+                       ORDER BY n_live_tup DESC;""")
+        rows = cur.fetchall()
+        return [{"schema": r[0], "table_name": r[1], "rows": int(r[2] or 0)} for r in rows]
+    finally:
+        cur.close(); conn.close()
+
+def get_system_health():
+    try:
+        db = get_db_info()
+        return {"status": "healthy", "database": db}
+    except Exception as e:
+        return {"status": "error", "error": str(e)}
+
+def get_recent_activity(limit=20):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, admin_username, action, method, path, details, created_at FROM audit_logs ORDER BY created_at DESC LIMIT %s;", (limit,))
+        rows = cur.fetchall()
+        return [{"id": r[0], "username": r[1], "action": r[2],
+                 "method": r[3], "path": r[4], "details": r[5],
+                 "created_at": r[6]} for r in rows]
+    except Exception: return []
+    finally:
+        cur.close(); conn.close()
 
 def get_classes_stats():
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE COALESCE(is_archived, FALSE) = FALSE) AS active_classes,
-                COUNT(*) FILTER (WHERE COALESCE(is_archived, FALSE) = TRUE) AS archived_classes,
-                COALESCE(AVG(monthly_fee) FILTER (WHERE COALESCE(is_archived, FALSE) = FALSE), 0) AS avg_fee
-            FROM classes;
-            """
-        )
-        c_row = cur.fetchone()
-
-        cur.execute("SELECT COUNT(*) FROM students WHERE status = 'active';")
-        total_active_students = cur.fetchone()[0] or 0
-
-        cur.execute("SELECT COUNT(*) FROM class_subjects;")
-        total_subject_mappings = cur.fetchone()[0] or 0
-
-        return {
-            "active_classes": int(c_row[0] or 0),
-            "archived_classes": int(c_row[1] or 0),
-            "avg_monthly_fee": round(float(c_row[2] or 0), 2),
-            "total_active_students": int(total_active_students),
-            "total_subject_mappings": int(total_subject_mappings),
-        }
-    except Exception as e:
-        conn.rollback()
-        print(f"Error get_classes_stats: {e}")
-        return {
-            "active_classes": 0,
-            "archived_classes": 0,
-            "avg_monthly_fee": 0.0,
-            "total_active_students": 0,
-            "total_subject_mappings": 0,
-        }
+        cur.execute("""SELECT class_name, COUNT(*) as count
+                       FROM students
+                       WHERE status='active'
+                       GROUP BY class_name
+                       ORDER BY class_name;""")
+        rows = cur.fetchall()
+        return [{"class_name": r[0], "count": r[1]} for r in rows]
+    except Exception: return []
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
+def get_advanced_classes_list():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT c.id, c.name, c.display_name, c.sections, c.status, c.created_at,
+                      (SELECT COUNT(*) FROM students s WHERE s.class_name = c.name AND s.status = 'active') as student_count
+                      FROM classes c
+                      WHERE c.status = 'active'
+                      ORDER BY c.name;""")
+        rows = cur.fetchall()
+        if rows:
+            return [{"id": r[0], "name": r[1], "display_name": r[2] or r[1],
+                     "sections": r[3] or ["A"], "status": r[4],
+                     "created_at": r[5], "student_count": r[6] or 0} for r in rows]
+        cur.execute("SELECT DISTINCT class_name FROM students WHERE status='active' AND class_name IS NOT NULL ORDER BY class_name;")
+        fallback = cur.fetchall()
+        return [{"id": idx + 1, "name": r[0], "display_name": r[0],
+                 "sections": ["A"], "status": "active",
+                 "created_at": None, "student_count": 0} for idx, r in enumerate(fallback)]
+    except Exception:
+        conn.rollback()
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def get_class_by_id(class_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, name, display_name, sections, status, created_at FROM classes WHERE id=%s;", (class_id,))
+        row = cur.fetchone()
+        if not row: return None
+        return {"id": row[0], "name": row[1], "display_name": row[2],
+                "sections": row[3] or [], "status": row[4], "created_at": row[5]}
+    finally:
+        cur.close(); conn.close()
+
+def create_new_class(data_or_name, display_name="", sections_val=None):
+    """Supports create_new_class(dict) or create_new_class(name, display_name='', sections_val=None)."""
+    if isinstance(data_or_name, dict):
+        name = (data_or_name.get("name") or "").strip()
+        disp = data_or_name.get("display_name") or name
+        sec_list = _parse_sections_list(data_or_name.get("sections"))
+    else:
+        name = str(data_or_name).strip()
+        disp = display_name or name
+        sec_list = _parse_sections_list(sections_val)
+
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("INSERT INTO classes (name, display_name, sections, status) VALUES (%s, %s, %s::jsonb, 'active') RETURNING id;",
+                    (name, disp, _json.dumps(sec_list)))
+        cid = cur.fetchone()[0]; conn.commit(); return cid
+    except Exception as e:
+        conn.rollback(); raise e
+    finally:
+        cur.close(); conn.close()
+
+def update_class_details(class_id, data_or_name, display_name="", sections_val=None):
+    """Supports update_class_details(class_id, dict) or update_class_details(class_id, name, display_name, sections_val)."""
+    if isinstance(data_or_name, dict):
+        name = (data_or_name.get("name") or "").strip()
+        disp = data_or_name.get("display_name") or name
+        sec_list = _parse_sections_list(data_or_name.get("sections"))
+    else:
+        name = str(data_or_name).strip()
+        disp = display_name or name
+        sec_list = _parse_sections_list(sections_val)
+
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE classes SET name=%s, display_name=%s, sections=%s::jsonb WHERE id=%s RETURNING id;",
+                    (name, disp, _json.dumps(sec_list), class_id))
+        res = cur.fetchone(); conn.commit(); return res[0] if res else None
+    except Exception as e:
+        conn.rollback(); raise e
+    finally:
+        cur.close(); conn.close()
+
+def archive_class(class_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE classes SET status='archived' WHERE id=%s;", (class_id,))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); return False
+    finally:
+        cur.close(); conn.close()
+
+def restore_class(class_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE classes SET status='active' WHERE id=%s;", (class_id,))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); return False
+    finally:
+        cur.close(); conn.close()
 
 def add_section_to_class(class_id, section_name):
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        sec = (section_name or "").strip()
-        if not sec:
-            return False
-        cur.execute("SELECT COALESCE(sections, '') FROM classes WHERE id = %s;", (class_id,))
+        cur.execute("SELECT sections FROM classes WHERE id=%s;", (class_id,))
         row = cur.fetchone()
-        if not row:
-            return False
-        secs = _parse_sections_list(row[0])
-        if sec not in secs:
-            secs.append(sec)
-        new_sections = ",".join(secs)
-        cur.execute("UPDATE classes SET sections = %s WHERE id = %s;", (new_sections, class_id))
-        conn.commit()
+        if not row: return False
+        sections = row[0] if isinstance(row[0], list) else _json.loads(row[0] or '[]')
+        clean_sec = str(section_name).strip()
+        if clean_sec and clean_sec not in sections:
+            sections.append(clean_sec)
+            cur.execute("UPDATE classes SET sections=%s::jsonb WHERE id=%s;", (_json.dumps(sections), class_id))
+            conn.commit()
         return True
-    except Exception as e:
-        conn.rollback()
-        print(f"Error add_section_to_class: {e}")
-        return False
+    except Exception:
+        conn.rollback(); return False
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def get_class_subjects(class_id):
-    conn = get_conn()
-    cur = conn.cursor()
+def get_class_subjects(class_id_or_name):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute(
-            """
-            SELECT
-                cs.id,
-                cs.class_id,
-                cs.subject_name,
-                cs.teacher_id,
-                st.name AS teacher_name,
-                COALESCE(cs.max_marks, 100) AS max_marks
-            FROM class_subjects cs
-            LEFT JOIN staff st ON st.id = cs.teacher_id
-            WHERE cs.class_id = %s
-            ORDER BY cs.id ASC;
-            """,
-            (class_id,),
-        )
+        if isinstance(class_id_or_name, int):
+            cur.execute("SELECT id, name, subject_name, subject_code, is_optional FROM class_subjects WHERE class_id=%s ORDER BY subject_name;", (class_id_or_name,))
+        else:
+            cur.execute("SELECT id, name, subject_name, subject_code, is_optional FROM class_subjects WHERE class_name=%s ORDER BY subject_name;", (str(class_id_or_name),))
         rows = cur.fetchall()
-        return [
-            {
-                "id": r[0],
-                "class_id": r[1],
-                "subject_name": r[2],
-                "teacher_id": r[3],
-                "teacher_name": r[4] or "",
-                "max_marks": int(r[5] or 100),
-            }
-            for r in rows
-        ]
-    except Exception as e:
+        return [{"id": r[0], "name": r[1], "subject_name": r[2],
+                 "subject_code": r[3], "is_optional": r[4]} for r in rows]
+    except Exception:
         conn.rollback()
-        print(f"Error get_class_subjects: {e}")
         return []
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def add_class_subject(class_id, subject_name, teacher_id=None, max_marks=100):
-    conn = get_conn()
-    cur = conn.cursor()
+def add_class_subject(class_id_or_name, subject_name_or_dict, subject_code="", is_optional=False):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        subj = (subject_name or "").strip()
-        if not subj:
-            raise ValueError("Subject name is required")
-        tid = int(teacher_id) if teacher_id else None
-        m_marks = int(max_marks or 100)
-        cur.execute(
-            """
-            INSERT INTO class_subjects (class_id, subject_name, teacher_id, max_marks)
-            VALUES (%s, %s, %s, %s)
-            RETURNING id;
-            """,
-            (class_id, subj, tid, m_marks),
-        )
-        sid = cur.fetchone()[0]
-        conn.commit()
-        return sid
-    except Exception as e:
-        conn.rollback()
-        print(f"Error add_class_subject: {e}")
-        raise
-    finally:
-        cur.close()
-        conn.close()
+        if isinstance(subject_name_or_dict, dict):
+            subj_name = subject_name_or_dict.get("subject_name") or subject_name_or_dict.get("name")
+            subj_code = subject_name_or_dict.get("subject_code") or ""
+            opt = _to_bool(subject_name_or_dict.get("is_optional"))
+        else:
+            subj_name = subject_name_or_dict
+            subj_code = subject_code
+            opt = _to_bool(is_optional)
 
+        if isinstance(class_id_or_name, int):
+            cur.execute("INSERT INTO class_subjects (class_id, subject_name, subject_code, is_optional) VALUES (%s,%s,%s,%s) RETURNING id;",
+                        (class_id_or_name, subj_name, subj_code, opt))
+        else:
+            cur.execute("INSERT INTO class_subjects (class_name, name, subject_name, subject_code, is_optional) VALUES (%s,%s,%s,%s,%s) RETURNING id;",
+                        (str(class_id_or_name), subj_name, subj_name, subj_code, opt))
+        sid = cur.fetchone()[0]; conn.commit(); return sid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
 
 def delete_class_subject(subject_id):
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("DELETE FROM class_subjects WHERE id = %s RETURNING id;", (subject_id,))
-        res = cur.fetchone()
-        conn.commit()
-        return bool(res)
-    except Exception as e:
-        conn.rollback()
-        print(f"Error delete_class_subject: {e}")
-        return False
+        cur.execute("DELETE FROM class_subjects WHERE id=%s;", (subject_id,))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); return False
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
+def transfer_student(student_id_or_data, new_class=None, new_section=None):
+    """Supports transfer_student(dict) or transfer_student(student_id, new_class, new_section)."""
+    if isinstance(student_id_or_data, dict):
+        sid = student_id_or_data.get("student_id")
+        target_class = student_id_or_data.get("new_class")
+        target_sec = student_id_or_data.get("new_section")
+    else:
+        sid = student_id_or_data
+        target_class = new_class
+        target_sec = new_section
 
-def transfer_student(student_id, new_class_name, new_section=None, new_roll_no=None):
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        if new_roll_no is not None and str(new_roll_no).strip() != "":
-            cur.execute(
-                """
-                UPDATE students
-                SET class_name = %s,
-                    section = COALESCE(%s, section),
-                    roll_no = %s
-                WHERE id = %s
-                RETURNING id;
-                """,
-                (new_class_name, new_section, str(new_roll_no).strip(), student_id),
-            )
-        else:
-            cur.execute(
-                """
-                UPDATE students
-                SET class_name = %s,
-                    section = COALESCE(%s, section)
-                WHERE id = %s
-                RETURNING id;
-                """,
-                (new_class_name, new_section, student_id),
-            )
-        res = cur.fetchone()
-        conn.commit()
-        return bool(res)
-    except Exception as e:
-        conn.rollback()
-        print(f"Error transfer_student: {e}")
-        return False
+        cur.execute("UPDATE students SET class_name=%s, section=%s WHERE id=%s;",
+                    (target_class, target_sec, sid))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); raise
     finally:
-        cur.close()
-        conn.close()
-
+        cur.close(); conn.close()
 
 def get_class_students_for_export(class_name, section=None):
-    conn = get_conn()
-    cur = conn.cursor()
+    conn = get_conn(); cur = conn.cursor()
     try:
-        q = """
-            SELECT
-                id, roll_no, name, class_name, section, gender,
-                dob, parent_name, parent_phone, address, admission_date, status
-            FROM students
-            WHERE status = 'active' AND class_name = %s
-        """
+        q = "SELECT id, name, roll_no, class_name, section, gender, dob, parent_name, parent_phone, address, admission_date, status FROM students WHERE class_name=%s"
         params = [class_name]
-        if section:
-            q += " AND section = %s"
-            params.append(section)
-        q += " ORDER BY section NULLS LAST, roll_no NULLS LAST, name ASC;"
-        cur.execute(q, tuple(params))
-        rows = cur.fetchall()
-        cols = [
-            "id", "roll_no", "name", "class_name", "section", "gender",
-            "dob", "parent_name", "parent_phone", "address", "admission_date", "status"
-        ]
-        return [dict(zip(cols, r)) for r in rows]
-    except Exception as e:
-        print(f"Error get_class_students_for_export: {e}")
-        return []
+        if section: q += " AND section=%s"; params.append(section)
+        q += " ORDER BY section, roll_no, name;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = ["id","name","roll_no","class_name","section","gender","dob",
+                "parent_name","parent_phone","address","admission_date","status"]
+        return [dict(zip(keys, r)) for r in rows]
     finally:
-        cur.close()
-        conn.close()
+        cur.close(); conn.close()
 
-
-def auto_assign_subjects(class_id, subjects_list=None):
-    conn = get_conn()
-    cur = conn.cursor()
+def get_next_roll_number(class_name, section=None):
+    conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("SELECT class_name FROM classes WHERE id = %s;", (class_id,))
-        row = cur.fetchone()
-        if not row:
-            return 0
-        c_name = (row[0] or "").strip().lower()
-
-        if subjects_list and isinstance(subjects_list, (list, tuple)):
-            default_subs = [(str(s).strip(), 100) for s in subjects_list if str(s).strip()]
-        elif c_name in ("nursery", "lkg", "ukg"):  # <--- पिछला एरर यहाँ था, अब यह सही है
-            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Rhymes & Drawing", 100)]
-        elif c_name in ("1", "2", "3", "4", "5"):
-            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("EVS", 100), ("Computer", 100)]
-        elif c_name in ("6", "7", "8"):
-            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Science", 100), ("Social Science", 100), ("Sanskrit", 100)]
-        else:
-            default_subs = [("English", 100), ("Hindi", 100), ("Mathematics", 100), ("Science", 100), ("Social Science", 100)]
-
-        cur.execute("SELECT LOWER(subject_name) FROM class_subjects WHERE class_id = %s;", (class_id,))
-        existing = {r[0] for r in cur.fetchall() if r[0]}
-
-        added = 0
-        for subj_name, max_m in default_subs:
-            if subj_name.lower() not in existing:
-                cur.execute(
-                    "INSERT INTO class_subjects (class_id, subject_name, max_marks) VALUES (%s, %s, %s);",
-                    (class_id, subj_name, max_m),
-                )
-                added += 1
-
-        conn.commit()
-        return added
-    except Exception as e:
-        conn.rollback()
-        print(f"Error auto_assign_subjects: {e}")
-        return 0
+        q = "SELECT roll_no FROM students WHERE class_name=%s"
+        params = [class_name]
+        if section: q += " AND section=%s"; params.append(section)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        max_num = 0
+        for (r_no,) in rows:
+            if r_no and str(r_no).isdigit():
+                num = int(r_no)
+                if num > max_num: max_num = num
+        return str(max_num + 1) if max_num > 0 else "1"
+    except Exception:
+        return "1"
     finally:
-        cur.close()
-        conn.close()    
+        cur.close(); conn.close()
 
-# ============================================================
-# END OF FILE
-# ============================================================
+def auto_assign_subjects(class_id_or_name, class_name_if_id=None):
+    """Supports auto_assign_subjects(class_name) and auto_assign_subjects(class_id, class_name)."""
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if isinstance(class_id_or_name, int) and class_name_if_id:
+            target_id = class_id_or_name
+            target_class = str(class_name_if_id).strip()
+            default_subjects = ["English", "Mathematics", "Science", "Social Studies", "Hindi"]
+            for subj in default_subjects:
+                cur.execute("INSERT INTO class_subjects (class_id, subject_name) VALUES (%s, %s) ON CONFLICT DO NOTHING;",
+                            (target_id, subj))
+        else:
+            target_class = str(class_id_or_name).strip()
+            default_subjects = ["English", "Mathematics", "Science", "Social Studies", "Hindi"]
+            for subj in default_subjects:
+                cur.execute("INSERT INTO class_subjects (class_name, name, subject_name) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING;",
+                            (target_class, subj, subj))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); return False
+    finally:
+        cur.close(); conn.close()
