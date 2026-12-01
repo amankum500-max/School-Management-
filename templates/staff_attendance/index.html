@@ -92,8 +92,7 @@
 <div style="display:flex; align-items:center; justify-content:space-between;
     padding:0.75rem 1rem; border-bottom:1px solid #e2e8f0; flex-wrap:wrap;
     gap:0.5rem;">
-    <div>
-        <a href="{{ url_for('staff_attendance.staff_detail', staff_id=s.id) }}"
+    <div><a href="{{ url_for('staff_attendance.staff_detail', staff_id=s.staff_id) }}"
            style="color:#1e293b; text-decoration:none; font-weight:600;
            font-size:0.92rem;">{{ s.name }}</a>
         <div style="font-size:0.72rem; color:#94a3b8; text-transform:capitalize;">
