@@ -3525,10 +3525,21 @@ def get_or_init_leave_balance(staff_id, year=None):
 # ============================================================
 # SECTION 36 — STAFF ATTENDANCE (daily)
 # ============================================================
-def get_staff_attendance_for_date(date_str):
+def get_staff_attendance_for_date(date_str, role=None):
     conn = get_conn(); cur = conn.cursor()
     try:
-        cur.execute("SELECT s.id, s.name, s.role, sa.status, sa.check_in, sa.check_out FROM staff s LEFT JOIN staff_attendance sa ON sa.staff_id = s.id AND sa.date = %s WHERE s.status = 'active' ORDER BY s.role, s.name;", (date_str,))
+        # Base query
+        query = "SELECT s.id, s.name, s.role, sa.status, sa.check_in, sa.check_out FROM staff s LEFT JOIN staff_attendance sa ON sa.staff_id = s.id AND sa.date = %s WHERE s.status = 'active'"
+        params = [date_str]
+        
+        # Agar role diya gaya hai toh query mein add karein
+        if role:
+            query += " AND s.role = %s"
+            params.append(role)
+            
+        query += " ORDER BY s.role, s.name;"
+        
+        cur.execute(query, tuple(params))
         rows = cur.fetchall()
         return [{"staff_id": r[0], "name": r[1], "role": r[2],
                  "status": r[3] or "unmarked", "check_in": r[4],
