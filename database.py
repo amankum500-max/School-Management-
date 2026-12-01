@@ -4923,6 +4923,477 @@ def auto_assign_subjects(class_id):
         conn.rollback(); return False
     finally:
         cur.close(); conn.close()
+# ============================================================
+# SECTION 51 — HOMEWORK SUBMISSIONS & GRADING
+# ============================================================
+def submit_homework(homework_id, student_id, submission_text="", attachment_url=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO homework_submissions
+               (homework_id, student_id, submission_text, attachment_url, status, submitted_at)
+               VALUES (%s,%s,%s,%s,'submitted',NOW())
+               ON CONFLICT (homework_id, student_id) DO UPDATE SET
+                 submission_text=EXCLUDED.submission_text,
+                 attachment_url=COALESCE(EXCLUDED.attachment_url, homework_submissions.attachment_url),
+                 status='submitted',
+                 submitted_at=NOW()
+               RETURNING id;""",
+            (homework_id, student_id, submission_text or None, attachment_url or None)
+        )
+        sid = cur.fetchone()[0]; conn.commit(); return sid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def grade_homework_submission(submission_id, marks, teacher_remark="", graded_by=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """UPDATE homework_submissions
+               SET marks=%s, teacher_remark=%s, status='graded', graded_by=%s, graded_at=NOW()
+               WHERE id=%s RETURNING id;""",
+            (float(marks) if marks is not None else None, teacher_remark or None, graded_by, submission_id)
+        )
+        res = cur.fetchone(); conn.commit(); return bool(res)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_homework_submissions(homework_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT hs.id, hs.student_id, s.name, s.roll_no, s.class_name, s.section,
+                              hs.submission_text, hs.attachment_url, hs.marks,
+                              hs.teacher_remark, hs.status, hs.submitted_at
+                       FROM homework_submissions hs
+                       JOIN students s ON s.id = hs.student_id
+                       WHERE hs.homework_id=%s
+                       ORDER BY s.roll_no, s.name;""", (homework_id,))
+        rows = cur.fetchall()
+        keys = [
+            "id", "student_id", "student_name", "roll_no", "class_name", "section",
+            "submission_text", "attachment_url", "marks", "teacher_remark",
+            "status", "submitted_at"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 52 — ADMIT CARDS / HALL TICKETS
+# ============================================================
+def issue_admit_cards_for_exam(exam_id, require_fee_clear=False, min_attendance_pct=0):
+    exam = get_exam(exam_id)
+    if not exam:
+        return {"issued": 0, "blocked": 0, "error": "Exam nahi mila"}
+    class_name = exam[2]
+    month_str = date.today().strftime("%Y-%m")
+    conn = get_conn(); cur = conn.cursor()
+    issued, blocked = 0, 0
+    try:
+        cur.execute("SELECT id, roll_no FROM students WHERE status='active' AND class_name=%s;", (class_name,))
+        students = cur.fetchall()
+        for sid, roll in students:
+            if require_fee_clear and pending_amount_for_student(sid, month_str) > 0:
+                blocked += 1
+                continue
+            if min_attendance_pct > 0:
+                att = get_attendance_summary(sid, month_str)
+                if att["total"] > 0 and att["percent"] < min_attendance_pct:
+                    blocked += 1
+                    continue
+            hall_no = f"HT-{exam_id}-{roll or sid}"
+            cur.execute(
+                """INSERT INTO admit_cards (exam_id, student_id, hall_ticket_no, status)
+                   VALUES (%s,%s,%s,'issued')
+                   ON CONFLICT (exam_id, student_id) DO NOTHING;""",
+                (exam_id, sid, hall_no)
+            )
+            if cur.rowcount > 0:
+                issued += 1
+        conn.commit()
+        return {"issued": issued, "blocked": blocked, "error": None}
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_admit_cards(exam_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT ac.id, ac.hall_ticket_no, ac.status, ac.verified_at,
+                              s.id AS student_id, s.name, s.roll_no, s.class_name,
+                              s.section, s.parent_name, s.photo_url
+                       FROM admit_cards ac
+                       JOIN students s ON s.id = ac.student_id
+                       WHERE ac.exam_id=%s
+                       ORDER BY s.section, s.roll_no, s.name;""", (exam_id,))
+        rows = cur.fetchall()
+        keys = [
+            "id", "hall_ticket_no", "status", "verified_at", "student_id",
+            "student_name", "roll_no", "class_name", "section",
+            "parent_name", "photo_url"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def verify_admit_card_scan(hall_ticket_no):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE admit_cards SET status='verified', verified_at=NOW() WHERE hall_ticket_no=%s RETURNING id, exam_id, student_id;",
+            (hall_ticket_no.strip(),)
+        )
+        row = cur.fetchone(); conn.commit()
+        if not row:
+            return None
+        return {"id": row[0], "exam_id": row[1], "student_id": row[2], "status": "verified"}
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 53 — CLASS TEACHER & SUBJECT ALLOCATION
+# ============================================================
+def assign_class_teacher(class_name, section, staff_id, academic_year=None):
+    ay = academic_year or get_current_academic_year()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO class_teachers (class_name, section, staff_id, academic_year)
+               VALUES (%s,%s,%s,%s)
+               ON CONFLICT (class_name, section, academic_year) DO UPDATE SET staff_id=EXCLUDED.staff_id
+               RETURNING id;""",
+            (class_name, section or '', staff_id, ay)
+        )
+        cid = cur.fetchone()[0]; conn.commit(); return cid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_class_teachers(academic_year=None):
+    ay = academic_year or get_current_academic_year()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT ct.id, ct.class_name, ct.section, ct.staff_id, s.name, s.phone
+                       FROM class_teachers ct
+                       JOIN staff s ON s.id = ct.staff_id
+                       WHERE ct.academic_year=%s
+                       ORDER BY ct.class_name, ct.section;""", (ay,))
+        rows = cur.fetchall()
+        return [
+            {"id": r[0], "class_name": r[1], "section": r[2],
+             "staff_id": r[3], "teacher_name": r[4], "phone": r[5]} for r in rows
+        ]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def assign_subject_teacher(class_name, section, subject, staff_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO subject_allocations (class_name, section, subject, staff_id)
+               VALUES (%s,%s,%s,%s)
+               ON CONFLICT (class_name, section, subject) DO UPDATE SET staff_id=EXCLUDED.staff_id
+               RETURNING id;""",
+            (class_name, section or '', subject.strip(), staff_id)
+        )
+        aid = cur.fetchone()[0]; conn.commit(); return aid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_subject_allocations(class_name=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT sa.id, sa.class_name, sa.section, sa.subject, sa.staff_id, s.name
+               FROM subject_allocations sa JOIN staff s ON s.id = sa.staff_id WHERE 1=1"""
+        params = []
+        if class_name:
+            q += " AND sa.class_name=%s"; params.append(class_name)
+        q += " ORDER BY sa.class_name, sa.section, sa.subject;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        return [
+            {"id": r[0], "class_name": r[1], "section": r[2],
+             "subject": r[3], "staff_id": r[4], "teacher_name": r[5]} for r in rows
+        ]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 54 — STUDENT LEAVE APPLICATIONS
+# ============================================================
+def apply_student_leave(student_id, start_date, end_date, reason, applied_by="parent"):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO student_leaves (student_id, start_date, end_date, reason, applied_by, status)
+               VALUES (%s,%s,%s,%s,%s,'pending') RETURNING id;""",
+            (student_id, start_date, end_date, reason, applied_by)
+        )
+        lid = cur.fetchone()[0]; conn.commit(); return lid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def review_student_leave(leave_id, status, admin_id, remark=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """UPDATE student_leaves SET status=%s, admin_remark=%s, reviewed_by=%s, reviewed_at=NOW()
+               WHERE id=%s RETURNING student_id, start_date, end_date;""",
+            (status, remark or None, admin_id, leave_id)
+        )
+        row = cur.fetchone()
+        if row and status == "approved":
+            sid, s_date, e_date = row
+            cur.execute("""INSERT INTO attendance (student_id, date, status, marked_by)
+                           SELECT %s, d_val::date, 'leave', %s
+                           FROM generate_series(%s::date, %s::date, interval '1 day') AS d_val
+                           WHERE EXTRACT(DOW FROM d_val) != 0
+                           ON CONFLICT (student_id, date) DO UPDATE SET status='leave';""",
+                        (sid, admin_id, s_date, e_date))
+        conn.commit(); return bool(row)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_student_leaves(student_id=None, status=None, limit=100):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT sl.id, sl.student_id, s.name, s.roll_no, s.class_name, s.section,
+                      sl.start_date, sl.end_date, sl.reason, sl.status, sl.admin_remark, sl.created_at
+               FROM student_leaves sl JOIN students s ON s.id = sl.student_id WHERE 1=1"""
+        params = []
+        if student_id:
+            q += " AND sl.student_id=%s"; params.append(student_id)
+        if status:
+            q += " AND sl.status=%s"; params.append(status)
+        q += " ORDER BY sl.created_at DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "student_id", "student_name", "roll_no", "class_name", "section",
+            "start_date", "end_date", "reason", "status", "admin_remark", "created_at"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 55 — BUS BOARDING / TRIP ATTENDANCE LOGS
+# ============================================================
+def mark_bus_attendance(route_id, student_id, trip_type, status="boarded", date_str=None):
+    d_str = date_str or date.today().isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO bus_attendance (route_id, student_id, trip_date, trip_type, status, logged_at)
+               VALUES (%s,%s,%s,%s,%s,NOW())
+               ON CONFLICT (student_id, trip_date, trip_type) DO UPDATE SET
+                 status=EXCLUDED.status, logged_at=NOW()
+               RETURNING id;""",
+            (route_id, student_id, d_str, trip_type, status)
+        )
+        bid = cur.fetchone()[0]; conn.commit(); return bid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_bus_attendance_log(route_id, date_str=None, trip_type="morning"):
+    d_str = date_str or date.today().isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT s.id, s.name, s.roll_no, s.class_name, s.parent_phone,
+                              bs.name AS stop_name, ba.status, ba.logged_at
+                       FROM student_transport st
+                       JOIN students s ON s.id = st.student_id
+                       LEFT JOIN bus_stops bs ON bs.id = st.stop_id
+                       LEFT JOIN bus_attendance ba ON ba.student_id = s.id AND ba.trip_date=%s AND ba.trip_type=%s
+                       WHERE st.route_id=%s AND st.status='active'
+                       ORDER BY bs.sequence NULLS LAST, s.name;""", (d_str, trip_type, route_id))
+        rows = cur.fetchall()
+        return [
+            {"student_id": r[0], "name": r[1], "roll_no": r[2],
+             "class_name": r[3], "parent_phone": r[4], "stop_name": r[5],
+             "status": r[6] or "pending", "logged_at": r[7]} for r in rows
+        ]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 56 — HOSTEL MESS MENU & MEAL ATTENDANCE
+# ============================================================
+def save_mess_menu(day_of_week, breakfast, lunch, snacks, dinner):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO hostel_mess_menu (day_of_week, breakfast, lunch, snacks, dinner)
+               VALUES (%s,%s,%s,%s,%s)
+               ON CONFLICT (day_of_week) DO UPDATE SET
+                 breakfast=EXCLUDED.breakfast, lunch=EXCLUDED.lunch,
+                 snacks=EXCLUDED.snacks, dinner=EXCLUDED.dinner
+               RETURNING id;""",
+            (day_of_week, breakfast, lunch, snacks, dinner)
+        )
+        mid = cur.fetchone()[0]; conn.commit(); return mid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_mess_menu():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, day_of_week, breakfast, lunch, snacks, dinner FROM hostel_mess_menu ORDER BY day_of_week;")
+        rows = cur.fetchall()
+        keys = ["id", "day_of_week", "breakfast", "lunch", "snacks", "dinner"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def log_hostel_meal(student_id, meal_type, date_str=None):
+    d_str = date_str or date.today().isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO hostel_meal_logs (student_id, meal_date, meal_type, served_at)
+               VALUES (%s,%s,%s,NOW())
+               ON CONFLICT (student_id, meal_date, meal_type) DO NOTHING RETURNING id;""",
+            (student_id, d_str, meal_type)
+        )
+        res = cur.fetchone(); conn.commit(); return res[0] if res else None
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 57 — COMPLAINTS & GRIEVANCE HELPDESK
+# ============================================================
+def create_complaint(raised_by_type, raised_by_id, category, subject, description, student_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        ticket_no = f"CMP-{datetime.now().strftime('%Y%m%d')}-{_random.randint(1000,9999)}"
+        cur.execute(
+            """INSERT INTO complaints
+               (ticket_no, raised_by_type, raised_by_id, student_id, category, subject, description, status)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,'open') RETURNING id, ticket_no;""",
+            (ticket_no, raised_by_type, raised_by_id, student_id,
+             category or "General", subject, description)
+        )
+        res = cur.fetchone(); conn.commit()
+        return {"id": res[0], "ticket_no": res[1]}
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def resolve_complaint(complaint_id, status, resolution_note, admin_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """UPDATE complaints SET status=%s, resolution_note=%s, resolved_by=%s, resolved_at=NOW()
+               WHERE id=%s RETURNING id;""",
+            (status, resolution_note, admin_id, complaint_id)
+        )
+        res = cur.fetchone(); conn.commit(); return bool(res)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_complaints(status=None, limit=100):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT c.id, c.ticket_no, c.raised_by_type, c.category, c.subject,
+                      c.description, c.status, c.resolution_note, c.created_at,
+                      s.name AS student_name, s.class_name
+               FROM complaints c LEFT JOIN students s ON s.id = c.student_id WHERE 1=1"""
+        params = []
+        if status:
+            q += " AND c.status=%s"; params.append(status)
+        q += " ORDER BY c.created_at DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "ticket_no", "raised_by_type", "category", "subject",
+            "description", "status", "resolution_note", "created_at",
+            "student_name", "class_name"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 58 — PTM (PARENT-TEACHER MEETING) SCHEDULER
+# ============================================================
+def create_ptm_session(title, ptm_date, start_time, end_time, class_name=None, venue=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO ptm_sessions (title, ptm_date, start_time, end_time, class_name, venue)
+               VALUES (%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (title, ptm_date, start_time, end_time, class_name or None, venue or None)
+        )
+        pid = cur.fetchone()[0]; conn.commit(); return pid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def book_ptm_slot(ptm_id, student_id, parent_id, time_slot, note=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO ptm_bookings (ptm_id, student_id, parent_id, time_slot, note, status)
+               VALUES (%s,%s,%s,%s,%s,'booked')
+               ON CONFLICT (ptm_id, student_id) DO UPDATE SET time_slot=EXCLUDED.time_slot, note=EXCLUDED.note
+               RETURNING id;""",
+            (ptm_id, student_id, parent_id, time_slot, note or None)
+        )
+        bid = cur.fetchone()[0]; conn.commit(); return bid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_ptm_bookings(ptm_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT pb.id, pb.time_slot, pb.note, pb.status,
+                           
 
 # ============================================================
 # END OF FILE
