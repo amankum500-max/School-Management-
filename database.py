@@ -5393,7 +5393,995 @@ def get_ptm_bookings(ptm_id):
     conn = get_conn(); cur = conn.cursor()
     try:
         cur.execute("""SELECT pb.id, pb.time_slot, pb.note, pb.status,
-                           
+                              s.name AS student_name, s.roll_no, s.class_name,
+                              s.parent_name, s.parent_phone
+                       FROM ptm_bookings pb
+                       JOIN students s ON s.id = pb.student_id
+                       WHERE pb.ptm_id=%s ORDER BY pb.time_slot, s.name;""", (ptm_id,))
+        rows = cur.fetchall()
+        keys = [
+            "id", "time_slot", "note", "status", "student_name",
+            "roll_no", "class_name", "parent_name", "parent_phone"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 59 — INFIRMARY / SICK BAY CLINIC VISITS
+# ============================================================
+def log_clinic_visit(student_id, symptoms, treatment_given, medicine="",
+                     parent_notified=False, sent_home=False, admin_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO clinic_visits
+               (student_id, symptoms, treatment_given, medicine, parent_notified, sent_home, logged_by)
+               VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (student_id, symptoms, treatment_given, medicine or None,
+             bool(parent_notified), bool(sent_home), admin_id)
+        )
+        cid = cur.fetchone()[0]; conn.commit(); return cid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_clinic_visits(student_id=None, limit=100):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT cv.id, cv.student_id, s.name, s.class_name, s.section,
+                      cv.symptoms, cv.treatment_given, cv.medicine,
+                      cv.parent_notified, cv.sent_home, cv.visit_time
+               FROM clinic_visits cv JOIN students s ON s.id = cv.student_id WHERE 1=1"""
+        params = []
+        if student_id:
+            q += " AND cv.student_id=%s"; params.append(student_id)
+        q += " ORDER BY cv.visit_time DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "student_id", "student_name", "class_name", "section",
+            "symptoms", "treatment_given", "medicine", "parent_notified",
+            "sent_home", "visit_time"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 60 — LOST & FOUND REGISTER
+# ============================================================
+def add_lost_found_item(item_type, item_name, description, location_found, reported_by):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO lost_found
+               (item_type, item_name, description, location_found, reported_by, status)
+               VALUES (%s,%s,%s,%s,%s,'open') RETURNING id;""",
+            (item_type, item_name, description or None, location_found or None, reported_by or None)
+        )
+        lid = cur.fetchone()[0]; conn.commit(); return lid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def claim_lost_found_item(item_id, claimed_by):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            "UPDATE lost_found SET status='claimed', claimed_by=%s, claimed_at=NOW() WHERE id=%s RETURNING id;",
+            (claimed_by, item_id)
+        )
+        res = cur.fetchone(); conn.commit(); return bool(res)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_lost_found_items(status=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, item_type, item_name, description, location_found, reported_by, status, claimed_by, created_at FROM lost_found WHERE 1=1"
+        params = []
+        if status:
+            q += " AND status=%s"; params.append(status)
+        q += " ORDER BY created_at DESC;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "item_type", "item_name", "description", "location_found",
+            "reported_by", "status", "claimed_by", "created_at"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 61 — ALUMNI DIRECTORY
+# ============================================================
+def add_alumni_record(student_id, passout_year, last_class, higher_studies="",
+                      profession="", phone="", email="", city=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO alumni
+               (student_id, passout_year, last_class, higher_studies, profession, phone, email, city)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (student_id) DO UPDATE SET
+                 passout_year=EXCLUDED.passout_year, last_class=EXCLUDED.last_class,
+                 higher_studies=EXCLUDED.higher_studies, profession=EXCLUDED.profession,
+                 phone=EXCLUDED.phone, email=EXCLUDED.email, city=EXCLUDED.city
+               RETURNING id;""",
+            (student_id, int(passout_year), last_class, higher_studies or None,
+             profession or None, phone or None, email or None, city or None)
+        )
+        aid = cur.fetchone()[0]; conn.commit(); return aid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_alumni_list(passout_year=None, search=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT a.id, a.student_id, s.name, a.passout_year, a.last_class,
+                      a.higher_studies, a.profession, a.phone, a.email, a.city
+               FROM alumni a JOIN students s ON s.id = a.student_id WHERE 1=1"""
+        params = []
+        if passout_year:
+            q += " AND a.passout_year=%s"; params.append(int(passout_year))
+        if search:
+            q += " AND (s.name ILIKE %s OR a.city ILIKE %s OR a.profession ILIKE %s)"
+            like = f"%{search}%"; params += [like, like, like]
+        q += " ORDER BY a.passout_year DESC, s.name;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "student_id", "name", "passout_year", "last_class",
+            "higher_studies", "profession", "phone", "email", "city"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 62 — SCHOOL BELL / SHIFT TIMINGS & HOLIDAY CHECKER
+# ============================================================
+def save_bell_schedule(shift_name, period_no, label, start_time, end_time, is_break=False):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO bell_schedules (shift_name, period_no, label, start_time, end_time, is_break)
+               VALUES (%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (shift_name, period_no) DO UPDATE SET
+                 label=EXCLUDED.label, start_time=EXCLUDED.start_time,
+                 end_time=EXCLUDED.end_time, is_break=EXCLUDED.is_break
+               RETURNING id;""",
+            (shift_name, int(period_no), label, start_time, end_time, bool(is_break))
+        )
+        bid = cur.fetchone()[0]; conn.commit(); return bid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_bell_schedule(shift_name="Morning"):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, shift_name, period_no, label, start_time, end_time, is_break FROM bell_schedules WHERE shift_name=%s ORDER BY period_no;", (shift_name,))
+        rows = cur.fetchall()
+        keys = ["id", "shift_name", "period_no", "label", "start_time", "end_time", "is_break"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def is_school_holiday(date_str=None):
+    d_obj = datetime.strptime(date_str, "%Y-%m-%d").date() if date_str else date.today()
+    if d_obj.weekday() == 6:
+        return {"is_holiday": True, "reason": "Sunday"}
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            "SELECT title FROM events WHERE event_type='holiday' AND %s BETWEEN start_date AND COALESCE(end_date, start_date) LIMIT 1;",
+            (d_obj,)
+        )
+        row = cur.fetchone()
+        if row:
+            return {"is_holiday": True, "reason": row[0]}
+        return {"is_holiday": False, "reason": None}
+    except Exception:
+        return {"is_holiday": False, "reason": None}
+    finally:
+        cur.close(); conn.close()
+# ============================================================
+# SECTION 63 — STUDY MATERIAL & VIDEO LECTURES
+# ============================================================
+def add_study_material(data, admin_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO study_materials
+               (class_name, subject, chapter, title, material_type, file_url, video_url, description, uploaded_by)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (data["class_name"], data["subject"], data.get("chapter") or None,
+             data["title"], data.get("material_type") or "pdf",
+             data.get("file_url") or None, data.get("video_url") or None,
+             data.get("description") or None, admin_id)
+        )
+        mid = cur.fetchone()[0]; conn.commit(); return mid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_study_materials(class_name=None, subject=None, material_type=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, class_name, subject, chapter, title, material_type, file_url, video_url, description, created_at FROM study_materials WHERE 1=1"
+        params = []
+        if class_name:
+            q += " AND class_name=%s"; params.append(class_name)
+        if subject:
+            q += " AND subject ILIKE %s"; params.append(f"%{subject}%")
+        if material_type:
+            q += " AND material_type=%s"; params.append(material_type)
+        q += " ORDER BY created_at DESC;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "class_name", "subject", "chapter", "title",
+            "material_type", "file_url", "video_url", "description", "created_at"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def delete_study_material(material_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM study_materials WHERE id=%s;", (material_id,)); conn.commit(); return True
+    except Exception:
+        conn.rollback(); return False
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 64 — LESSON PLANS & DAILY CLASSWORK DIARY
+# ============================================================
+def save_lesson_plan(staff_id, class_name, section, subject, plan_date, topic_taught, classwork="", next_plan=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO lesson_plans
+               (staff_id, class_name, section, subject, plan_date, topic_taught, classwork, next_plan)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (staff_id, class_name, section or '', subject, plan_date,
+             topic_taught, classwork or None, next_plan or None)
+        )
+        lid = cur.fetchone()[0]; conn.commit(); return lid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_lesson_plans(class_name=None, staff_id=None, date_str=None, limit=100):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT lp.id, lp.staff_id, s.name AS teacher_name, lp.class_name, lp.section,
+                      lp.subject, lp.plan_date, lp.topic_taught, lp.classwork, lp.next_plan
+               FROM lesson_plans lp LEFT JOIN staff s ON s.id = lp.staff_id WHERE 1=1"""
+        params = []
+        if class_name:
+            q += " AND lp.class_name=%s"; params.append(class_name)
+        if staff_id:
+            q += " AND lp.staff_id=%s"; params.append(staff_id)
+        if date_str:
+            q += " AND lp.plan_date=%s"; params.append(date_str)
+        q += " ORDER BY lp.plan_date DESC, lp.id DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "staff_id", "teacher_name", "class_name", "section",
+            "subject", "plan_date", "topic_taught", "classwork", "next_plan"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 65 — QUESTION BANK & PAPER GENERATOR
+# ============================================================
+def add_question_to_bank(data, admin_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO question_bank
+               (class_name, subject, chapter, question_type, difficulty, question_text, options, answer_key, marks, created_by)
+               VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb,%s,%s,%s) RETURNING id;""",
+            (data["class_name"], data["subject"], data.get("chapter") or None,
+             data.get("question_type") or "mcq", data.get("difficulty") or "medium",
+             data["question_text"], _json.dumps(data.get("options") or []),
+             data.get("answer_key") or None, float(data.get("marks") or 1), admin_id)
+        )
+        qid = cur.fetchone()[0]; conn.commit(); return qid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def generate_random_question_paper(class_name, subject, limit=20, difficulty=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, chapter, question_type, difficulty, question_text, options, answer_key, marks FROM question_bank WHERE class_name=%s AND subject=%s"
+        params = [class_name, subject]
+        if difficulty:
+            q += " AND difficulty=%s"; params.append(difficulty)
+        q += " ORDER BY RANDOM() LIMIT %s;"; params.append(int(limit))
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        out = []
+        for r in rows:
+            opts = _json.loads(r[5]) if isinstance(r[5], str) else (r[5] or [])
+            out.append({
+                "id": r[0], "chapter": r[1], "question_type": r[2],
+                "difficulty": r[3], "question_text": r[4], "options": opts,
+                "answer_key": r[6], "marks": float(r[7] or 1)
+            })
+        return out
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 66 — CANTEEN / TUCK-SHOP SMART WALLET
+# ============================================================
+def get_student_wallet_balance(student_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT balance FROM student_wallets WHERE student_id=%s;", (student_id,))
+        row = cur.fetchone()
+        return float(row[0]) if row else 0.0
+    except Exception:
+        return 0.0
+    finally:
+        cur.close(); conn.close()
+
+def wallet_transaction(student_id, txn_type, amount, item_note="", admin_id=None):
+    amt = float(amount)
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO student_wallets (student_id, balance) VALUES (%s, 0) ON CONFLICT (student_id) DO NOTHING;",
+            (student_id,)
+        )
+        if txn_type == "debit":
+            cur.execute("SELECT balance FROM student_wallets WHERE student_id=%s FOR UPDATE;", (student_id,))
+            bal = float(cur.fetchone()[0] or 0)
+            if bal < amt:
+                raise ValueError("Wallet balance kam hai")
+            cur.execute("UPDATE student_wallets SET balance = balance - %s, updated_at=NOW() WHERE student_id=%s;", (amt, student_id))
+        else:
+            cur.execute("UPDATE student_wallets SET balance = balance + %s, updated_at=NOW() WHERE student_id=%s;", (amt, student_id))
+
+        cur.execute(
+            "INSERT INTO wallet_transactions (student_id, txn_type, amount, note, recorded_by) VALUES (%s,%s,%s,%s,%s) RETURNING id;",
+            (student_id, txn_type, amt, item_note or None, admin_id)
+        )
+        tid = cur.fetchone()[0]; conn.commit(); return tid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_wallet_transactions(student_id, limit=50):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, txn_type, amount, note, created_at FROM wallet_transactions WHERE student_id=%s ORDER BY created_at DESC LIMIT %s;", (student_id, limit))
+        rows = cur.fetchall()
+        return [
+            {"id": r[0], "txn_type": r[1], "amount": float(r[2] or 0),
+             "note": r[3], "created_at": r[4]} for r in rows
+        ]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 67 — BIOMETRIC / RFID SMART GATE LOGS
+# ============================================================
+def log_rfid_gate_swipe(person_type, person_id, direction="in", gate_name="Main Gate"):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            "INSERT INTO rfid_gate_logs (person_type, person_id, direction, gate_name, swiped_at) VALUES (%s,%s,%s,%s,NOW()) RETURNING id;",
+            (person_type, person_id, direction, gate_name)
+        )
+        gid = cur.fetchone()[0]
+        if person_type == "student" and direction == "in":
+            cur.execute(
+                "INSERT INTO attendance (student_id, date, status) VALUES (%s, CURRENT_DATE, 'present') ON CONFLICT (student_id, date) DO NOTHING;",
+                (person_id,)
+            )
+        conn.commit(); return gid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_rfid_gate_logs(date_str=None, person_type=None, limit=150):
+    d_str = date_str or date.today().isoformat()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, person_type, person_id, direction, gate_name, swiped_at FROM rfid_gate_logs WHERE DATE(swiped_at)=%s"
+        params = [d_str]
+        if person_type:
+            q += " AND person_type=%s"; params.append(person_type)
+        q += " ORDER BY swiped_at DESC LIMIT %s;"; params.append(limit)
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        return [
+            {"id": r[0], "person_type": r[1], "person_id": r[2],
+             "direction": r[3], "gate_name": r[4], "swiped_at": r[5]} for r in rows
+        ]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 68 — LIVE BUS GPS TRACKING & TRIP STATUS
+# ============================================================
+def update_bus_live_location(route_id, latitude, longitude, speed_kmph=0, trip_status="running", current_stop=""):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO bus_live_tracking
+               (route_id, latitude, longitude, speed_kmph, trip_status, current_stop, updated_at)
+               VALUES (%s,%s,%s,%s,%s,%s,NOW())
+               ON CONFLICT (route_id) DO UPDATE SET
+                 latitude=EXCLUDED.latitude, longitude=EXCLUDED.longitude,
+                 speed_kmph=EXCLUDED.speed_kmph, trip_status=EXCLUDED.trip_status,
+                 current_stop=EXCLUDED.current_stop, updated_at=NOW()
+               RETURNING route_id;""",
+            (route_id, float(latitude), float(longitude),
+             float(speed_kmph or 0), trip_status, current_stop or None)
+        )
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_bus_live_location(route_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT route_id, latitude, longitude, speed_kmph, trip_status, current_stop, updated_at FROM bus_live_tracking WHERE route_id=%s;", (route_id,))
+        r = cur.fetchone()
+        if not r:
+            return None
+        return {
+            "route_id": r[0], "latitude": float(r[1]), "longitude": float(r[2]),
+            "speed_kmph": float(r[3] or 0), "trip_status": r[4],
+            "current_stop": r[5], "updated_at": r[6]
+        }
+    except Exception:
+        return None
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 69 — TEACHER APPRAISAL & PERFORMANCE REVIEW
+# ============================================================
+def create_staff_appraisal(staff_id, review_period, punctuality_score, teaching_score, discipline_score, remarks="", admin_id=None):
+    avg_score = round((float(punctuality_score) + float(teaching_score) + float(discipline_score)) / 3.0, 2)
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO staff_appraisals
+               (staff_id, review_period, punctuality_score, teaching_score, discipline_score, overall_rating, remarks, reviewed_by)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (staff_id, review_period, float(punctuality_score),
+             float(teaching_score), float(discipline_score), avg_score,
+             remarks or None, admin_id)
+        )
+        aid = cur.fetchone()[0]; conn.commit(); return aid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_staff_appraisals(staff_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT sa.id, sa.staff_id, s.name, s.role, sa.review_period,
+                      sa.punctuality_score, sa.teaching_score, sa.discipline_score,
+                      sa.overall_rating, sa.remarks, sa.created_at
+               FROM staff_appraisals sa JOIN staff s ON s.id = sa.staff_id WHERE 1=1"""
+        params = []
+        if staff_id:
+            q += " AND sa.staff_id=%s"; params.append(staff_id)
+        q += " ORDER BY sa.created_at DESC;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "staff_id", "name", "role", "review_period",
+            "punctuality_score", "teaching_score", "discipline_score",
+            "overall_rating", "remarks", "created_at"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 70 — DEPARTMENT EXPENSE BUDGET VS ACTUAL
+# ============================================================
+def set_category_budget(month, category, allocated_amount):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO expense_budgets (month, category, allocated_amount)
+               VALUES (%s,%s,%s)
+               ON CONFLICT (month, category) DO UPDATE SET allocated_amount=EXCLUDED.allocated_amount
+               RETURNING id;""",
+            (month, category, float(allocated_amount))
+        )
+        bid = cur.fetchone()[0]; conn.commit(); return bid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_budget_vs_actual(month):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT eb.category, eb.allocated_amount,
+                              COALESCE((SELECT SUM(e.amount) FROM expenses e
+                                        WHERE e.category = eb.category
+                                          AND TO_CHAR(e.expense_date, 'YYYY-MM') = eb.month), 0) AS spent
+                       FROM expense_budgets eb WHERE eb.month=%s ORDER BY eb.category;""", (month,))
+        rows = cur.fetchall()
+        out = []
+        for r in rows:
+            alloc, spent = float(r[1] or 0), float(r[2] or 0)
+            out.append({
+                "category": r[0], "allocated": alloc, "spent": spent,
+                "remaining": round(alloc - spent, 2),
+                "exceeded": spent > alloc
+            })
+        return out
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 71 — PARENT POLLS & FEEDBACK SURVEYS
+# ============================================================
+def create_poll(question, options_list, target_class=None, expires_at=None, admin_id=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO school_polls (question, options, target_class, expires_at, is_active, created_by)
+               VALUES (%s,%s::jsonb,%s,%s,TRUE,%s) RETURNING id;""",
+            (question, _json.dumps(options_list), target_class or None,
+             expires_at or None, admin_id)
+        )
+        pid = cur.fetchone()[0]; conn.commit(); return pid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def vote_poll(poll_id, parent_id, selected_option):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO poll_votes (poll_id, parent_id, selected_option)
+               VALUES (%s,%s,%s)
+               ON CONFLICT (poll_id, parent_id) DO UPDATE SET selected_option=EXCLUDED.selected_option
+               RETURNING id;""",
+            (poll_id, parent_id, selected_option)
+        )
+        vid = cur.fetchone()[0]; conn.commit(); return vid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_poll_results(poll_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, question, options, target_class, is_active FROM school_polls WHERE id=%s;", (poll_id,))
+        p = cur.fetchone()
+        if not p:
+            return None
+        opts = _json.loads(p[2]) if isinstance(p[2], str) else (p[2] or [])
+        cur.execute("SELECT selected_option, COUNT(*) FROM poll_votes WHERE poll_id=%s GROUP BY selected_option;", (poll_id,))
+        counts = dict(cur.fetchall())
+        total_votes = sum(counts.values())
+        breakdown = [
+            {"option": o, "votes": counts.get(o, 0),
+             "percent": round((counts.get(o, 0) / total_votes * 100), 1) if total_votes else 0}
+            for o in opts
+        ]
+        return {
+            "id": p[0], "question": p[1], "target_class": p[3],
+            "is_active": p[4], "total_votes": total_votes, "results": breakdown
+        }
+    except Exception:
+        return None
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 72 — PUBLIC CERTIFICATE VERIFICATION
+# ============================================================
+def verify_certificate_by_no(cert_no):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT c.cert_no, c.cert_type, c.issue_date, c.created_at,
+                              s.name, s.roll_no, s.class_name, s.section, s.parent_name
+                       FROM certificates c JOIN students s ON s.id = c.student_id
+                       WHERE UPPER(c.cert_no) = UPPER(%s) LIMIT 1;""", (cert_no.strip(),))
+        r = cur.fetchone()
+        if not r:
+            return None
+        return {
+            "valid": True, "cert_no": r[0], "cert_type": r[1],
+            "issue_date": r[2] or r[3], "student_name": r[4],
+            "roll_no": r[5], "class_name": r[6], "section": r[7],
+            "parent_name": r[8]
+        }
+    except Exception:
+        return None
+    finally:
+        cur.close(); conn.close()
+# ============================================================
+# SECTION 73 — STUDENT HOUSE & CLUB ALLOCATION
+# ============================================================
+def assign_student_house_club(student_id, house_name=None, club_name=None, role_in_club="Member"):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO student_house_clubs (student_id, house_name, club_name, role_in_club)
+               VALUES (%s,%s,%s,%s)
+               ON CONFLICT (student_id) DO UPDATE SET
+                 house_name=COALESCE(%s, student_house_clubs.house_name),
+                 club_name=COALESCE(%s, student_house_clubs.club_name),
+                 role_in_club=COALESCE(%s, student_house_clubs.role_in_club),
+                 updated_at=NOW()
+               RETURNING id;""",
+            (student_id, house_name, club_name, role_in_club,
+             house_name, club_name, role_in_club)
+        )
+        hid = cur.fetchone()[0]; conn.commit(); return hid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_house_club_roster(house_name=None, club_name=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = """SELECT shc.id, shc.student_id, s.name, s.roll_no, s.class_name, s.section,
+                      shc.house_name, shc.club_name, shc.role_in_club
+               FROM student_house_clubs shc
+               JOIN students s ON s.id = shc.student_id
+               WHERE s.status='active'"""
+        params = []
+        if house_name:
+            q += " AND shc.house_name=%s"; params.append(house_name)
+        if club_name:
+            q += " AND shc.club_name=%s"; params.append(club_name)
+        q += " ORDER BY shc.house_name, s.class_name, s.name;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = [
+            "id", "student_id", "student_name", "roll_no", "class_name",
+            "section", "house_name", "club_name", "role_in_club"
+        ]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 74 — STAFF DOCUMENTS & VERIFICATION
+# ============================================================
+def add_staff_document(staff_id, doc_type, doc_title, file_url, verified=False):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO staff_documents (staff_id, doc_type, doc_title, file_url, verified)
+               VALUES (%s,%s,%s,%s,%s) RETURNING id;""",
+            (staff_id, doc_type, doc_title, file_url, bool(verified))
+        )
+        did = cur.fetchone()[0]; conn.commit(); return did
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_staff_documents(staff_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, staff_id, doc_type, doc_title, file_url, verified, uploaded_at FROM staff_documents WHERE staff_id=%s ORDER BY uploaded_at DESC;", (staff_id,))
+        rows = cur.fetchall()
+        keys = ["id", "staff_id", "doc_type", "doc_title", "file_url", "verified", "uploaded_at"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def verify_staff_document(doc_id, verified=True):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("UPDATE staff_documents SET verified=%s WHERE id=%s RETURNING id;", (bool(verified), doc_id))
+        res = cur.fetchone(); conn.commit(); return bool(res)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 75 — SCHOLARSHIPS & FEE WAIVERS
+# ============================================================
+def add_student_scholarship(student_id, scheme_name, amount, academic_year=None, status="approved", remarks=""):
+    ay = academic_year or get_current_academic_year()
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO student_scholarships
+               (student_id, scheme_name, amount, academic_year, status, remarks)
+               VALUES (%s,%s,%s,%s,%s,%s) RETURNING id;""",
+            (student_id, scheme_name, float(amount), ay, status, remarks or None)
+        )
+        sid = cur.fetchone()[0]; conn.commit(); return sid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_student_scholarships(student_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, student_id, scheme_name, amount, academic_year, status, remarks, created_at FROM student_scholarships WHERE student_id=%s ORDER BY created_at DESC;", (student_id,))
+        rows = cur.fetchall()
+        keys = ["id", "student_id", "scheme_name", "amount", "academic_year", "status", "remarks", "created_at"]
+        out = []
+        for r in rows:
+            d = dict(zip(keys, r))
+            d["amount"] = float(d["amount"] or 0)
+            out.append(d)
+        return out
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 76 — LAB / EQUIPMENT ISSUE & RETURN
+# ============================================================
+def issue_inventory_item(item_id, borrower_type, borrower_id, qty, due_date=None, note=""):
+    qty = int(qty)
+    if qty <= 0:
+        raise ValueError("Quantity 0 se zyada honi chahiye")
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT available_qty FROM inventory_items WHERE id=%s FOR UPDATE;", (item_id,))
+        row = cur.fetchone()
+        if not row or (row[0] or 0) < qty:
+            raise ValueError("Inventory me itna available stock nahi hai")
+        cur.execute("UPDATE inventory_items SET available_qty = available_qty - %s, updated_at=NOW() WHERE id=%s;", (qty, item_id))
+        cur.execute(
+            """INSERT INTO inventory_issues
+               (item_id, borrower_type, borrower_id, qty_issued, due_date, note, status)
+               VALUES (%s,%s,%s,%s,%s,%s,'issued') RETURNING id;""",
+            (item_id, borrower_type, borrower_id, qty, due_date or None, note or None)
+        )
+        iid = cur.fetchone()[0]; conn.commit(); return iid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def return_inventory_item(issue_id, returned_qty=None, condition="good"):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT item_id, qty_issued, status FROM inventory_issues WHERE id=%s;", (issue_id,))
+        row = cur.fetchone()
+        if not row or row[2] != "issued":
+            return False
+        item_id, qty_issued, _ = row
+        ret_q = int(returned_qty) if returned_qty is not None else int(qty_issued)
+        cur.execute("UPDATE inventory_issues SET qty_returned=%s, return_condition=%s, returned_at=NOW(), status='returned' WHERE id=%s;", (ret_q, condition, issue_id))
+        if condition != "damaged":
+            cur.execute("UPDATE inventory_items SET available_qty = LEAST(quantity, available_qty + %s), updated_at=NOW() WHERE id=%s;", (ret_q, item_id))
+        conn.commit(); return True
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_active_inventory_issues():
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("""SELECT ii.id, ii.item_id, inv.name, ii.borrower_type, ii.borrower_id,
+                              ii.qty_issued, ii.due_date, ii.issued_at, ii.note
+                       FROM inventory_issues ii
+                       JOIN inventory_items inv ON inv.id = ii.item_id
+                       WHERE ii.status='issued'
+                       ORDER BY ii.issued_at DESC;""")
+        rows = cur.fetchall()
+        keys = ["id", "item_id", "item_name", "borrower_type", "borrower_id", "qty_issued", "due_date", "issued_at", "note"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 77 — EXAM GRADING SCALE & GPA HELPER
+# ============================================================
+def calculate_grade_and_gpa(percentage):
+    pct = float(percentage or 0)
+    if pct >= 90:
+        return {"grade": "A+", "gpa": 10.0, "remark": "Outstanding"}
+    if pct >= 80:
+        return {"grade": "A", "gpa": 9.0, "remark": "Excellent"}
+    if pct >= 70:
+        return {"grade": "B+", "gpa": 8.0, "remark": "Very Good"}
+    if pct >= 60:
+        return {"grade": "B", "gpa": 7.0, "remark": "Good"}
+    if pct >= 50:
+        return {"grade": "C", "gpa": 6.0, "remark": "Average"}
+    if pct >= 33:
+        return {"grade": "D", "gpa": 5.0, "remark": "Pass"}
+    return {"grade": "F", "gpa": 0.0, "remark": "Needs Improvement"}
+
+
+# ============================================================
+# SECTION 78 — STUDENT COMPLETE LEDGER STATEMENT
+# ============================================================
+def get_student_ledger_statement(student_id):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT COALESCE(SUM(total_amount), 0) FROM bills WHERE student_id=%s;", (student_id,))
+        total_billed = float(cur.fetchone()[0] or 0)
+        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM fee_payments WHERE student_id=%s;", (student_id,))
+        total_paid = float(cur.fetchone()[0] or 0)
+        cur.execute("SELECT COALESCE(SUM(amount), 0) FROM student_scholarships WHERE student_id=%s AND status='approved';", (student_id,))
+        total_scholarship = float(cur.fetchone()[0] or 0)
+        cur.execute("SELECT id, receipt_no, month, fee_type, amount, mode, paid_at FROM fee_payments WHERE student_id=%s ORDER BY paid_at DESC LIMIT 30;", (student_id,))
+        payments = [
+            {"id": r[0], "receipt_no": r[1], "month": r[2], "fee_type": r[3],
+             "amount": float(r[4] or 0), "mode": r[5], "paid_at": r[6]} for r in cur.fetchall()
+        ]
+        net_due = max(total_billed - total_paid - total_scholarship, 0.0)
+        return {
+            "student_id": student_id,
+            "total_billed": round(total_billed, 2),
+            "total_paid": round(total_paid, 2),
+            "total_scholarship": round(total_scholarship, 2),
+            "net_due": round(net_due, 2),
+            "payments": payments
+        }
+    except Exception:
+        return {"student_id": student_id, "total_billed": 0, "total_paid": 0, "total_scholarship": 0, "net_due": 0, "payments": []}
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 79 — ACADEMIC TERMS / SEMESTERS
+# ============================================================
+def create_academic_term(academic_year, term_name, start_date, end_date, is_active=False):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        if is_active:
+            cur.execute("UPDATE academic_terms SET is_active=FALSE;")
+        cur.execute(
+            """INSERT INTO academic_terms (academic_year, term_name, start_date, end_date, is_active)
+               VALUES (%s,%s,%s,%s,%s) RETURNING id;""",
+            (academic_year, term_name, start_date, end_date, bool(is_active))
+        )
+        tid = cur.fetchone()[0]; conn.commit(); return tid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_academic_terms(academic_year=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        q = "SELECT id, academic_year, term_name, start_date, end_date, is_active FROM academic_terms WHERE 1=1"
+        params = []
+        if academic_year:
+            q += " AND academic_year=%s"; params.append(academic_year)
+        q += " ORDER BY start_date ASC;"
+        cur.execute(q, tuple(params)); rows = cur.fetchall()
+        keys = ["id", "academic_year", "term_name", "start_date", "end_date", "is_active"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+
+# ============================================================
+# SECTION 80 — NOTIFICATION / REMINDER QUEUE
+# ============================================================
+def enqueue_notification(channel, recipient, message, scheduled_for=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """INSERT INTO notification_queue (channel, recipient, message, scheduled_for, status)
+               VALUES (%s,%s,%s,%s,'queued') RETURNING id;""",
+            (channel, recipient, message, scheduled_for or datetime.now())
+        )
+        qid = cur.fetchone()[0]; conn.commit(); return qid
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
+def get_queued_notifications(status="queued", limit=100):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute("SELECT id, channel, recipient, message, scheduled_for, status, created_at FROM notification_queue WHERE status=%s ORDER BY scheduled_for ASC LIMIT %s;", (status, limit))
+        rows = cur.fetchall()
+        keys = ["id", "channel", "recipient", "message", "scheduled_for", "status", "created_at"]
+        return [dict(zip(keys, r)) for r in rows]
+    except Exception:
+        return []
+    finally:
+        cur.close(); conn.close()
+
+def mark_notification_status(queue_id, status, error_msg=None):
+    conn = get_conn(); cur = conn.cursor()
+    try:
+        cur.execute(
+            """UPDATE notification_queue
+               SET status=%s, error_msg=%s, processed_at=NOW()
+               WHERE id=%s RETURNING id;""",
+            (status, error_msg or None, queue_id)
+        )
+        res = cur.fetchone(); conn.commit(); return bool(res)
+    except Exception:
+        conn.rollback(); raise
+    finally:
+        cur.close(); conn.close()
+
 
 # ============================================================
 # END OF FILE
