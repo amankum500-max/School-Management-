@@ -2447,17 +2447,28 @@ def get_hostel_stats():
     try:
         cur.execute("SELECT COUNT(*) FROM hostels;")
         total_hostels = cur.fetchone()[0] or 0
+        
         cur.execute("SELECT COUNT(*), COALESCE(SUM(capacity), 0), COALESCE(SUM(occupied), 0) FROM hostel_rooms;")
         row = cur.fetchone(); total_rooms, total_capacity, total_occupied = row[0] or 0, row[1] or 0, row[2] or 0
+        
+        # Monthly Revenue calculate karne ke liye naya query (fee * occupied rooms)
+        cur.execute("SELECT COALESCE(SUM(monthly_fee * occupied), 0) FROM hostel_rooms;")
+        monthly_revenue = float(cur.fetchone()[0] or 0)
+        
         cur.execute("SELECT COUNT(*) FROM hostel_allocations WHERE status='active';")
         total_students = cur.fetchone()[0] or 0
-        return {"total_hostels": total_hostels, "total_rooms": total_rooms,
-                "total_capacity": total_capacity, "total_occupied": total_occupied,
-                "available_beds": total_capacity - total_occupied,
-                "total_students": total_students}
+        
+        return {
+            "total_hostels": total_hostels, 
+            "total_rooms": total_rooms,
+            "total_capacity": total_capacity, 
+            "total_occupied": total_occupied,
+            "available_beds": total_capacity - total_occupied,
+            "total_students": total_students,
+            "monthly_revenue": monthly_revenue # <--- Yeh naya field add kiya hai
+        }
     finally:
         cur.close(); conn.close()
-
 # ============================================================
 # SECTION 28 — DISCOUNTS
 # ============================================================
