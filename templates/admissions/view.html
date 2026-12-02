@@ -10,13 +10,18 @@
            style="color:#64748b; text-decoration:none; font-size:0.85rem;">← Back to list</a>
         <div style="display:flex; gap:0.5rem;">
             {% if e.parent_phone %}
-            <a href="https://wa.me/91{{ e.parent_phone|replace(' ','')|replace('-','') }}?text=Namaste%2C%20{{ e.parent_name }}%20ji.%20{{ school.school_name }}%20se%20admission%20enquiry%20ke%20baare%20mein%20contact%20kar%20rahe%20hain."
+            {% set raw_phone = e.parent_phone|replace(' ','')|replace('-','')|replace('+','') %}
+            {% set wa_phone = raw_phone if raw_phone.startswith('91') and raw_phone|length == 12 else ('91' ~ raw_phone[-10:]) %}
+            {% set wa_msg = "Namaste, " ~ (e.parent_name or '') ~ " ji. " ~ (school.school_name or '') ~ " se admission enquiry ke baare mein contact kar rahe hain." %}
+            <a href="https://wa.me/{{ wa_phone }}?text={{ wa_msg|urlencode }}"
                target="_blank"
+               rel="noopener noreferrer"
                class="btn" style="background:#25d366;">📲 WhatsApp</a>
             {% endif %}
             <form method="POST" action="{{ url_for('admissions.remove', enquiry_id=e.id) }}"
                   onsubmit="return confirm('Delete enquiry #{{ e.id }}?');" style="display:inline;">
-                <button class="btn" style="background:#ef4444;">Delete</button>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn" style="background:#ef4444;">Delete</button>
             </form>
         </div>
     </div>
@@ -24,7 +29,7 @@
     <!-- Student info -->
     <div class="card" style="margin-bottom:1rem;">
         <h3 style="font-size:1rem; margin-bottom:0.75rem; color:#1e293b;">🎓 Student</h3>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; font-size:0.9rem;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem; font-size:0.9rem;">
             <div><span style="color:#64748b;">Name:</span> <strong>{{ e.student_name }}</strong></div>
             <div><span style="color:#64748b;">DOB:</span> {{ e.dob or '—' }}</div>
             <div><span style="color:#64748b;">Gender:</span> {{ e.gender or '—' }}</div>
@@ -38,7 +43,7 @@
     <!-- Parent info -->
     <div class="card" style="margin-bottom:1rem;">
         <h3 style="font-size:1rem; margin-bottom:0.75rem; color:#1e293b;">👨‍👩‍👧 Parent</h3>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; font-size:0.9rem;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:0.75rem; font-size:0.9rem;">
             <div><span style="color:#64748b;">Name:</span> <strong>{{ e.parent_name }}</strong></div>
             <div><span style="color:#64748b;">Phone:</span> <strong>{{ e.parent_phone }}</strong></div>
             <div style="grid-column:1/-1;">
@@ -61,8 +66,8 @@
     <div class="card">
         <h3 style="font-size:1rem; margin-bottom:0.75rem; color:#1e293b;">📋 Update Status</h3>
         <form method="POST">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div style="margin-bottom:1rem;">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div style="margin-bottom:1rem;">
                 <label style="font-size:0.85rem; color:#334155;">Status</label>
                 <select name="status"
                     style="width:100%; padding:0.6rem; border:1px solid #cbd5e1; border-radius:6px;">
