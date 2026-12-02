@@ -9,6 +9,7 @@
     </p>
 
     <form method="POST" class="pub-card">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <h3 style="font-size:0.95rem; margin-bottom:0.75rem; color:#1e293b;">Student Details</h3>
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:1rem; margin-bottom:1rem;">
